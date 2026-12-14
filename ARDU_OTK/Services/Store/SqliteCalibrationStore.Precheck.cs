@@ -1,0 +1,284 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using ARDU_OTK.Shared.Precheck;
+using Microsoft.Data.Sqlite;
+
+namespace ARDU_OTK.Services.Store;
+
+/// <summary>Отметки предпроверки бортов: тестером ESP32 или самой станцией.</summary>
+public sealed partial class SqliteCalibrationStore
+{
+    /// <summary>
+    /// Ключ станции как узла сети отметок. Создаётся один раз и не меняется:
+    /// по нему соседи ведут версионный вектор, и смена ключа выглядела бы как
+    /// появление новой станции с пустой историей.
+    /// </summary>
+    private const string SettingNodeId = "workstation.nodeId";
+
+    /// <summary>
+    /// Отметки предпроверки — текущая форма, для создания базы с нуля.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Записи неизменяемы: ни UPDATE, ни DELETE по этой таблице нет. Слияние
+    /// наборов отметок между станциями сводится к объединению только при этом
+    /// условии.
+    /// </remarks>
+    private const string PrecheckSchemaSql = """
+        CREATE TABLE IF NOT EXISTS Precheck (
+            Id            TEXT    PRIMARY KEY,
+            OriginNode    TEXT    NOT NULL,
+            OriginSeq     INTEGER NOT NULL,
+            BoardUid      TEXT    NOT NULL,
+            Source        TEXT    NOT NULL CHECK (Source IN ('esp32','station')),
+            DeviceId      TEXT    NOT NULL,
+            ReferenceId   TEXT    NOT NULL,
+            ReferenceHash TEXT    NOT NULL,
+            Firmware      TEXT    NOT NULL,
+            BoardType     TEXT    NOT NULL,
+            Verdict       TEXT    NOT NULL CHECK (Verdict IN ('pass','fail')),
+            Detail        TEXT    NOT NULL,
+            CheckedUtc    TEXT    NOT NULL,
+            ReceivedUtc   TEXT    NOT NULL,
+            Signature     TEXT    NOT NULL,
+            UNIQUE (OriginNode, OriginSeq)
+        );
+
+        CREATE INDEX IF NOT EXISTS IX_Precheck_Uid ON Precheck(BoardUid, CheckedUtc DESC);
+        """;
+
+    /// <summary>
+    /// v7 → v8: отметки предпроверки по UID платы.
+    /// </summary>
+    /// <remarks>
+    /// Только новая таблица: существующие строки не трогаются.
+    /// 🔴 Литерал заморожен в форме версии 8 — см. <see cref="MigrateV1ToV2Sql"/>.
+    /// </remarks>
+    private const string MigrateV7ToV8Sql = """
+        CREATE TABLE IF NOT EXISTS Precheck (
+            Id            TEXT    PRIMARY KEY,
+            OriginNode    TEXT    NOT NULL,
+            OriginSeq     INTEGER NOT NULL,
+            BoardUid      TEXT    NOT NULL,
+            Source        TEXT    NOT NULL CHECK (Source IN ('esp32','station')),
+            DeviceId      TEXT    NOT NULL,
+            ReferenceId   TEXT    NOT NULL,
+            ReferenceHash TEXT    NOT NULL,
+            Firmware      TEXT    NOT NULL,
+            BoardType     TEXT    NOT NULL,
+            Verdict       TEXT    NOT NULL CHECK (Verdict IN ('pass','fail')),
+            Detail        TEXT    NOT NULL,
+            CheckedUtc    TEXT    NOT NULL,
+            ReceivedUtc   TEXT    NOT NULL,
+            Signature     TEXT    NOT NULL,
+            UNIQUE (OriginNode, OriginSeq)
+        );
+
+        CREATE INDEX IF NOT EXISTS IX_Precheck_Uid ON Precheck(BoardUid, CheckedUtc DESC);
+
+        PRAGMA user_version = 8;
+        """;
+
+    private const string PrecheckColumns = """
+        Id, OriginNode, OriginSeq, BoardUid, Source, DeviceId, ReferenceId, ReferenceHash,
+        Firmware, BoardType, Verdict, Detail, CheckedUtc, ReceivedUtc, Signature
+        """;
+
+    /// <summary>Ключ этой станции в сети отметок; создаётся при первом обращении.</summary>
+    public async Task<string> GetNodeIdAsync(CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            return await EnsureNodeIdAsync(connection, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Принимает отметку, выполненную или полученную этой станцией: станция
+    /// становится её источником и присваивает следующий номер.
+    /// </summary>
+    /// <returns>Запись с назначенными <see cref="PrecheckRecord.OriginNode"/>, номером и временем приёма.</returns>
+    public async Task<PrecheckRecord> AddLocalPrecheckAsync(PrecheckRecord record, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            var node = await EnsureNodeIdAsync(connection, ct).ConfigureAwait(false);
+
+            var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                var last = await ScalarAsync(
+                    connection,
+                    transaction,
+                    "SELECT COALESCE(MAX(OriginSeq), 0) FROM Precheck WHERE OriginNode = $node;",
+                    ct,
+                    ("$node", node)).ConfigureAwait(false);
+
+                var seq = Convert.ToInt64(last, CultureInfo.InvariantCulture) + 1;
+                var stored = record with
+                {
+                    OriginNode = node,
+                    OriginSeq = seq,
+                    // Время приёма округляется до точности хранения: вызывающий
+                    // получает ровно то, что прочтёт из реестра любой следующий запрос.
+                    ReceivedUtc = ParseUtc(FormatUtc(DateTimeOffset.UtcNow)),
+                };
+
+                await InsertPrecheckAsync(connection, transaction, stored, ct).ConfigureAwait(false);
+                await CommitAsync(transaction, ct).ConfigureAwait(false);
+                return stored;
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Последняя отметка борта; <c>null</c> — борт не проверялся.</summary>
+    public async Task<PrecheckRecord?> GetLatestPrecheckAsync(string boardUid, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(boardUid);
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT {PrecheckColumns}
+                FROM Precheck
+                WHERE BoardUid = $uid
+                ORDER BY CheckedUtc DESC, ReceivedUtc DESC
+                LIMIT 1;
+                """;
+            AddParameter(command, "$uid", boardUid.Trim().ToUpperInvariant());
+
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadPrecheck(reader) : null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Все отметки борта, новые сначала.</summary>
+    public async Task<IReadOnlyList<PrecheckRecord>> ListPrechecksAsync(string boardUid, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(boardUid);
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT {PrecheckColumns}
+                FROM Precheck
+                WHERE BoardUid = $uid
+                ORDER BY CheckedUtc DESC, ReceivedUtc DESC;
+                """;
+            AddParameter(command, "$uid", boardUid.Trim().ToUpperInvariant());
+
+            var records = new List<PrecheckRecord>();
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                records.Add(ReadPrecheck(reader));
+            }
+
+            return records;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private static async Task<string> EnsureNodeIdAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        var values = await ReadSettingsAsync(connection, null, SettingNodeId, ct).ConfigureAwait(false);
+        if (values.TryGetValue(SettingNodeId, out var existing) && existing.Length > 0)
+        {
+            return existing;
+        }
+
+        var created = Guid.NewGuid().ToString("D", CultureInfo.InvariantCulture);
+        var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using (transaction.ConfigureAwait(false))
+        {
+            await UpsertSettingAsync(connection, transaction, SettingNodeId, created,
+                FormatUtc(DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            await CommitAsync(transaction, ct).ConfigureAwait(false);
+        }
+
+        return created;
+    }
+
+    private static Task<int> InsertPrecheckAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        PrecheckRecord record,
+        CancellationToken ct) => ExecuteAsync(
+        connection,
+        transaction,
+        $"""
+        INSERT INTO Precheck ({PrecheckColumns})
+        VALUES ($id, $node, $seq, $uid, $source, $device, $refId, $refHash,
+                $firmware, $boardType, $verdict, $detail, $checked, $received, $signature);
+        """,
+        ct,
+        ("$id", record.Id.ToString("D", CultureInfo.InvariantCulture)),
+        ("$node", record.OriginNode),
+        ("$seq", record.OriginSeq),
+        ("$uid", record.BoardUid.Trim().ToUpperInvariant()),
+        ("$source", record.Source),
+        ("$device", record.DeviceId),
+        ("$refId", record.ReferenceId),
+        ("$refHash", record.ReferenceHash),
+        ("$firmware", record.Firmware),
+        ("$boardType", record.BoardType),
+        ("$verdict", record.Verdict),
+        ("$detail", record.Detail),
+        ("$checked", FormatUtc(record.CheckedUtc)),
+        ("$received", FormatUtc(record.ReceivedUtc)),
+        ("$signature", record.Signature));
+
+    private static PrecheckRecord ReadPrecheck(SqliteDataReader reader) =>
+        new(
+            Guid.Parse(reader.GetString(0)),
+            reader.GetString(3),
+            reader.GetString(4),
+            reader.GetString(5),
+            reader.GetString(6),
+            reader.GetString(7),
+            reader.GetString(8),
+            reader.GetString(9),
+            reader.GetString(10),
+            reader.GetString(11),
+            ParseUtc(reader.GetString(12)),
+            reader.GetString(14))
+        {
+            OriginNode = reader.GetString(1),
+            OriginSeq = reader.GetInt64(2),
+            ReceivedUtc = ParseUtc(reader.GetString(13)),
+        };
+}

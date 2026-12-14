@@ -248,6 +248,7 @@ public sealed partial class MainPage : Page
         BuildTickAnimation();
 
         _services.LinkChanged += OnLinkChanged;
+        _services.PrecheckChanged += OnPrecheckChanged;
         _services.ParametersChanged += OnParametersChanged;
         _services.VehicleMessageReceived += OnVehicleMessage;
         _hudTimer.Tick += OnHudTick;
@@ -370,6 +371,7 @@ public sealed partial class MainPage : Page
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _services.LinkChanged -= OnLinkChanged;
+        _services.PrecheckChanged -= OnPrecheckChanged;
         _services.ParametersChanged -= OnParametersChanged;
         _services.VehicleMessageReceived -= OnVehicleMessage;
         _hudTimer.Stop();
@@ -2330,6 +2332,8 @@ public sealed partial class MainPage : Page
                 ? d
                 : "Нажмите, чтобы выбрать";
 
+        RenderPrecheck();
+
         // Связь показывается подсветкой снизу и акцентным кантом слева. Два
         // признака, а не один: подсветка — мягкий градиент, на светлой теме и на
         // дешёвой цеховой матрице она видна хуже, чем хотелось бы.
@@ -2513,7 +2517,11 @@ public sealed partial class MainPage : Page
     /// <summary>Состояние связи, отражённое на экране последней перерисовкой.</summary>
     private bool? _renderedConnected;
 
-    private void OnHudTick(object? sender, object e) => RenderHud();
+    private void OnHudTick(object? sender, object e)
+    {
+        RenderHud();
+        RenderPrecheck();
+    }
 
     /// <summary>
     /// Замечает возвращение связи и обновляет экран.

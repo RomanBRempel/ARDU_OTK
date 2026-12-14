@@ -6,6 +6,7 @@ using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Fc.Mavlink;
 using ARDU_OTK.Services.Network;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services;
 
@@ -335,6 +336,16 @@ public sealed class AppServices
         _session is { IsConnected: true } ? _session.FirmwareBanner : _link?.FirmwareBanner;
 
     /// <summary>
+    /// UID платы подключённого борта; <c>null</c> — связи нет или борт его ещё не прислал.
+    /// </summary>
+    /// <remarks>
+    /// Спрашивается у канала каждый раз по той же причине, что и прошивка:
+    /// <c>AUTOPILOT_VERSION</c> приходит после того, как подключение завершилось.
+    /// </remarks>
+    public string? ConnectedBoardUid =>
+        _session is { IsConnected: true } ? _session.BoardUid : _link?.BoardUid;
+
+    /// <summary>
     /// Есть связь с бортом — по любому из двух каналов.
     /// </summary>
     /// <remarks>
@@ -533,6 +544,71 @@ public sealed class AppServices
             return set;
         },
         ct);
+
+    /// <summary>
+    /// Предпроверка подключённого борта самой станцией: свежее чтение таблицы,
+    /// сверка с эталоном и отметка в реестре.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Читает по наблюдательному каналу, как снимок для эталона: процедура не
+    /// пишет в борт, и гасить индикатор ради неё незачем.
+    /// </para>
+    /// <para>
+    /// Отметка подписывается ключом предпроверки сети. Стенд вне сети подписать
+    /// её не может: отметка остаётся местной, и соседние станции её не примут.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="VehicleLinkException">Связи нет, борт не отдал параметры или не прислал UID.</exception>
+    public async Task<PrecheckRecord> RunStationPrecheckAsync(
+        CalibrationReference reference,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+
+        if (IsAcceptanceRunning)
+        {
+            throw new VehicleLinkException("Идёт приёмка: канал занят. Предпроверку можно запустить после неё.");
+        }
+
+        var expected = reference.ParseParameters().Values;
+        var roles = reference.ToRoleMap();
+
+        var board = await ReadAllParametersAsync(progress, null, ct).ConfigureAwait(false);
+
+        // UID читается после таблицы: AUTOPILOT_VERSION запрошен при
+        // подключении и за время чтения тысячи имён успевает прийти.
+        var link = _link;
+        var uid = link?.BoardUid;
+        if (string.IsNullOrEmpty(uid))
+        {
+            throw new VehicleLinkException(
+                "Борт не прислал UID платы (AUTOPILOT_VERSION): отметку не к чему привязать. "
+              + "Переподключите борт и повторите.");
+        }
+
+        var plan = ParameterTransfer.Plan(expected, board.Values, roles);
+        var node = await Task.Run(() => Store.GetNodeIdAsync(ct), ct).ConfigureAwait(false);
+        var record = StationPrecheck.Evaluate(plan, reference, link!.FirmwareBanner, uid, node, DateTimeOffset.UtcNow);
+
+        var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
+        if (PrecheckSignature.DeriveKey(network.NetworkCode) is { } key)
+        {
+            record = PrecheckSignature.Sign(record, key);
+        }
+
+        var stored = await Task.Run(() => Store.AddLocalPrecheckAsync(record, ct), ct).ConfigureAwait(false);
+        PrecheckChanged?.Invoke(this, EventArgs.Empty);
+        return stored;
+    }
+
+    /// <summary>Последняя отметка предпроверки борта; <c>null</c> — не проверялся.</summary>
+    public Task<PrecheckRecord?> GetLatestPrecheckAsync(string boardUid, CancellationToken ct = default) =>
+        Task.Run(() => Store.GetLatestPrecheckAsync(boardUid, ct), ct);
+
+    /// <summary>В реестре появилась новая отметка предпроверки. Может прийти из любого потока.</summary>
+    public event EventHandler? PrecheckChanged;
 
     /// <summary>
     /// Последняя таблица параметров, снятая с борта на этом запуске.

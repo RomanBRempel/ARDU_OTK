@@ -254,6 +254,12 @@ public interface IVehicleLink : System.IAsyncDisposable
     string? FirmwareBanner { get; }
 
     /// <summary>
+    /// Аппаратный UID платы из <c>AUTOPILOT_VERSION</c>; <c>null</c>, пока борт его не прислал.
+    /// Ключ, по которому станция и тестер ESP32 узнают один и тот же борт.
+    /// </summary>
+    string? BoardUid { get; }
+
+    /// <summary>
     /// Последнее известное состояние борта. <c>null</c>, пока не пришло ни
     /// одного сообщения телеметрии.
     /// </summary>

@@ -57,9 +57,10 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// и что показывает оператору. v5 добавила скрипты изделия
     /// (<see cref="ReferenceScript"/>) — их пути и содержимое. v7 подключила
     /// стенд к сети ОТК: ключ эталона в сети (<c>Reference.NetworkId</c>) и
-    /// пользователи сети (<c>NetworkUser</c>).
+    /// пользователи сети (<c>NetworkUser</c>). v8 добавила отметки предпроверки
+    /// бортов по UID платы (<c>Precheck</c>).
     /// </remarks>
-    public const int SchemaVersion = 7;
+    public const int SchemaVersion = 8;
 
     // Формат меток времени: UTC, фиксированная ширина. Такой текст сравнивается
     // и сортируется лексикографически ровно как хронологически — на этом держатся
@@ -71,7 +72,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string VerdictAborted = "aborted";
 
     /// <summary>Литерал версии схемы. Обязан совпадать с <see cref="SchemaVersion"/>: PRAGMA не принимает параметр.</summary>
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 7;";
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 8;";
 
     /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
@@ -166,7 +167,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// Полная схема текущей версии. Эталоны создаются первыми: на них ссылается
     /// столбец <c>Run.ReferenceId</c>.
     /// </summary>
-    private const string CreateSchemaSql = ReferenceSchemaSql + "\n" + CoreSchemaSql;
+    private const string CreateSchemaSql = ReferenceSchemaSql + "\n" + CoreSchemaSql + "\n" + PrecheckSchemaSql;
 
     private const string CoreSchemaSql = """
         -- Изделие: борт так, как его называет предприятие. Ключ — нормализованный
@@ -1745,6 +1746,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             4 => MigrateV4ToV5Sql,
             5 => MigrateV5ToV6Sql,
             6 => MigrateV6ToV7Sql,
+            7 => MigrateV7ToV8Sql,
             _ => throw new CalibrationStoreException(
                 $"Миграция схемы с версии {fromVersion} не реализована в этой сборке. " +
                 "Хранилище оставлено на последней исправной версии."),

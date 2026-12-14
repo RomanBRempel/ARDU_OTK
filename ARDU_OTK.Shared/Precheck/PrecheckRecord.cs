@@ -1,0 +1,83 @@
+namespace ARDU_OTK.Shared.Precheck;
+
+/// <summary>Кто выполнил предпроверку.</summary>
+public static class PrecheckSources
+{
+    /// <summary>Тестер ESP32 у полётника.</summary>
+    public const string Esp32 = "esp32";
+
+    /// <summary>Станция ОТК по своему COM-порту.</summary>
+    public const string Station = "station";
+}
+
+/// <summary>Исход предпроверки.</summary>
+public static class PrecheckVerdicts
+{
+    public const string Pass = "pass";
+
+    public const string Fail = "fail";
+}
+
+/// <summary>
+/// Отметка предпроверки борта: кто, когда, по какому эталону и с каким исходом
+/// сверил плату с данным UID.
+/// </summary>
+/// <remarks>
+/// <para>
+/// 🔴 Запись неизменяема. Повторная проверка даёт новую запись, а не правку старой:
+/// станции обмениваются отметками без ведущего, и слияние их наборов сводится к
+/// объединению только потому, что записи никогда не меняются.
+/// </para>
+/// <para>
+/// Подписывается то, что утверждает исполнитель проверки (см.
+/// <see cref="PrecheckSignature.Canonical"/>). Поля, которые назначает принявшая
+/// станция (<see cref="OriginNode"/>, <see cref="OriginSeq"/>, <see cref="ReceivedUtc"/>),
+/// в подпись не входят.
+/// </para>
+/// </remarks>
+/// <param name="Id">Ключ записи.</param>
+/// <param name="BoardUid">UID платы, hex в верхнем регистре.</param>
+/// <param name="Source"><see cref="PrecheckSources"/>.</param>
+/// <param name="DeviceId">MAC тестера или ключ станции.</param>
+/// <param name="ReferenceId">Ключ эталона: GUID эталона сети либо <c>local:N</c> для местного.</param>
+/// <param name="ReferenceHash">Хеш параметров эталона — сверяли ровно с этим содержимым.</param>
+/// <param name="Firmware">Прошивка борта, как он её назвал; пусто — не прислал.</param>
+/// <param name="BoardType">Тип платы; пусто — неизвестен.</param>
+/// <param name="Verdict"><see cref="PrecheckVerdicts"/>.</param>
+/// <param name="Detail">Расхождения, JSON; для годного борта — пустой массив.</param>
+/// <param name="CheckedUtc">Когда выполнена проверка.</param>
+/// <param name="Signature">HMAC записи ключом предпроверки, base64; пусто — подписать было нечем.</param>
+public sealed record PrecheckRecord(
+    Guid Id,
+    string BoardUid,
+    string Source,
+    string DeviceId,
+    string ReferenceId,
+    string ReferenceHash,
+    string Firmware,
+    string BoardType,
+    string Verdict,
+    string Detail,
+    DateTimeOffset CheckedUtc,
+    string Signature)
+{
+    /// <summary>Станция, первой принявшая запись.</summary>
+    public string OriginNode { get; init; } = string.Empty;
+
+    /// <summary>Номер записи у станции-источника; растёт без пропусков.</summary>
+    public long OriginSeq { get; init; }
+
+    /// <summary>Когда запись принята станцией-источником.</summary>
+    public DateTimeOffset ReceivedUtc { get; init; }
+
+    public bool IsPass => Verdict == PrecheckVerdicts.Pass;
+
+    public bool IsSigned => Signature.Length > 0;
+}
+
+/// <summary>Одно расхождение предпроверки — элемент <see cref="PrecheckRecord.Detail"/>.</summary>
+/// <param name="Name">Имя параметра либо <c>@firmware</c> для прошивки.</param>
+/// <param name="Kind">Вид расхождения: <c>differs</c>, <c>missing</c>, <c>extra</c>, <c>firmware</c>.</param>
+/// <param name="Expected">Что ожидалось.</param>
+/// <param name="Actual">Что на борту.</param>
+public sealed record PrecheckMismatch(string Name, string Kind, string? Expected, string? Actual);

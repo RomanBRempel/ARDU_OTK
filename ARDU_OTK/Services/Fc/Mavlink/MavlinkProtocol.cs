@@ -490,10 +490,16 @@ public readonly record struct Gps2RawMessage(
 /// работающему борту, он не достаётся никогда. Здесь версия приходит по
 /// запросу и в любой момент.
 /// </remarks>
+/// <param name="BoardUid">
+/// Аппаратный идентификатор платы, hex в верхнем регистре; пусто — борт его не прислал.
+/// Берётся из <c>uid2</c> (на ChibiOS это 96-битный UID микроконтроллера), а если
+/// <c>uid2</c> пуст — из 64-битного <c>uid</c>.
+/// </param>
 public readonly record struct AutopilotVersionMessage(
     uint FlightSwVersion,
     uint BoardVersion,
-    string FlightCustomVersion)
+    string FlightCustomVersion,
+    string BoardUid = "")
 {
     /// <summary>Старший номер версии.</summary>
     public int Major => (int)((FlightSwVersion >> 24) & 0xFF);
@@ -512,7 +518,7 @@ public readonly record struct AutopilotVersionMessage(
         // Порядок полей в кадре — по убыванию размера типа, а не по порядку
         // объявления: capabilities и uid идут раньше номеров версий.
         _ = reader.ReadUInt64();
-        _ = reader.ReadUInt64();
+        ulong uid = reader.ReadUInt64();
         uint flight = reader.ReadUInt32();
         _ = reader.ReadUInt32();
         _ = reader.ReadUInt32();
@@ -537,7 +543,44 @@ public readonly record struct AutopilotVersionMessage(
             ? string.Empty
             : System.Text.Encoding.ASCII.GetString(custom[..length]).Trim();
 
-        return new AutopilotVersionMessage(flight, board, hash);
+        // middleware_custom_version и os_custom_version, затем расширение uid2[18].
+        // MAVLink2 срезает хвостовые нули, и на старых бортах расширения нет вовсе:
+        // читатель за концом кадра отдаёт нули, что и означает «не прислал».
+        for (int i = 0; i < 16; i++)
+        {
+            _ = reader.ReadUInt8();
+        }
+
+        Span<byte> uid2 = stackalloc byte[18];
+        for (int i = 0; i < uid2.Length; i++)
+        {
+            uid2[i] = reader.ReadUInt8();
+        }
+
+        return new AutopilotVersionMessage(flight, board, hash, FormatBoardUid(uid2, uid));
+    }
+
+    /// <summary>
+    /// UID платы строкой: <c>uid2</c> без хвостовых нулей, иначе <c>uid</c>, иначе пусто.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Формат — общий ключ борта для станции и тестера ESP32: обе стороны обязаны
+    /// получать одну и ту же строку из одних и тех же байт. Меняя его, меняют и прошивку тестера.
+    /// </remarks>
+    public static string FormatBoardUid(ReadOnlySpan<byte> uid2, ulong uid)
+    {
+        int length = uid2.Length;
+        while (length > 0 && uid2[length - 1] == 0)
+        {
+            length--;
+        }
+
+        if (length > 0)
+        {
+            return Convert.ToHexString(uid2[..length]);
+        }
+
+        return uid == 0 ? string.Empty : uid.ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
     }
 }
 

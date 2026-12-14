@@ -551,6 +551,35 @@
                                 TextWrapping="Wrap" />
 
                             <!--
+                                Отметка предпроверки борта по UID платы: кто и
+                                когда сверил его с эталоном (тестер ESP32 или
+                                станция). Показывается только при связи: без
+                                UID отметку не к чему привязать.
+                            -->
+                            <Grid
+                                x:Name="PrecheckRow"
+                                Margin="0,6,0,0"
+                                ColumnSpacing="8"
+                                Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="PrecheckText"
+                                    VerticalAlignment="Center"
+                                    Style="{StaticResource AppCaptionTextStyle}"
+                                    Text="Предпроверка: —"
+                                    TextTrimming="CharacterEllipsis" />
+                                <Button
+                                    x:Name="PrecheckButton"
+                                    Grid.Column="1"
+                                    Padding="10,2,10,3"
+                                    Click="OnPrecheckClick"
+                                    Content="Проверить" />
+                            </Grid>
+
+                            <!--
                                 Флаг живёт на самой плашке борта, а не строкой
                                 под ней: он свойство этого выбора, а не
                                 отдельная настройка стенда, и в стороне читался

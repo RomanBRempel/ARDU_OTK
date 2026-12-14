@@ -105,6 +105,9 @@ public sealed class AcceptanceSession : IAsyncDisposable
     /// <summary>Баннер прошивки борта, если он получен.</summary>
     public string? FirmwareBanner => _link.FirmwareBanner;
 
+    /// <summary>UID платы из <c>AUTOPILOT_VERSION</c>; <c>null</c> — борт его не прислал.</summary>
+    public string? BoardUid => _link.BoardUid;
+
     /// <summary>Канал сессии жив.</summary>
     public bool IsConnected => _connected && _link.IsConnected;
 

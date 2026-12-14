@@ -100,6 +100,8 @@ public sealed class SerialVehicleLink : IVehicleLink, IVehicleFileTransfer
     private volatile string? _portName;
     private volatile string? _firmwareBanner;
 
+    private volatile string? _boardUid;
+
     private GpsFix? _lastGpsFix;
     private GpsFix? _lastGps2Fix;
     private AirData? _lastAir;
@@ -144,6 +146,9 @@ public sealed class SerialVehicleLink : IVehicleLink, IVehicleFileTransfer
 
     /// <inheritdoc />
     public string? FirmwareBanner => _firmwareBanner;
+
+    /// <inheritdoc />
+    public string? BoardUid => _boardUid;
 
     /// <inheritdoc />
     public VehicleLiveState? LiveState
@@ -1063,6 +1068,13 @@ public sealed class SerialVehicleLink : IVehicleLink, IVehicleFileTransfer
     private void HandleAutopilotVersion(MavlinkFrame frame)
     {
         AutopilotVersionMessage version = AutopilotVersionMessage.Decode(frame.Payload.Span);
+
+        // UID не зависит от того, заполнил ли борт номер версии.
+        if (version.BoardUid.Length > 0)
+        {
+            _boardUid = version.BoardUid;
+        }
+
         if (!version.HasVersion)
         {
             return;
