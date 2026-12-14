@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Text;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
@@ -13,7 +16,20 @@ namespace ARDU_OTK.Services.Tester;
 /// <summary>Прошивка тестера, приехавшая вместе с этой сборкой ARDU_OTK.</summary>
 /// <param name="Version">Версия прошивки (равна версии выпуска ARDU_OTK).</param>
 /// <param name="Path">Файл образа приложения ESP32-S3.</param>
-public sealed record BundledTesterFirmware(string Version, string Path);
+/// <param name="Flash">
+/// Полный образ для записи через встроенный загрузчик: адрес → файл. Пусто —
+/// в установке только образ приложения, прошить можно лишь уже прошитый тестер.
+/// </param>
+/// <param name="Esptool">esptool.exe из установки; <c>null</c> — его нет.</param>
+public sealed record BundledTesterFirmware(
+    string Version,
+    string Path,
+    IReadOnlyList<(uint Offset, string Path)> Flash,
+    string? Esptool)
+{
+    /// <summary>Можно прошить тестер с нуля, без его участия.</summary>
+    public bool CanFlashFromScratch => Esptool is not null && Flash.Count > 0;
+}
 
 /// <summary>Итог приёма отметок с тестера.</summary>
 /// <param name="Accepted">Принято новых.</param>
@@ -62,7 +78,32 @@ public sealed class TesterService
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
             var version = doc.RootElement.GetProperty("version").GetString();
-            return string.IsNullOrWhiteSpace(version) ? null : new BundledTesterFirmware(version.Trim(), image);
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                return null;
+            }
+
+            var flash = new List<(uint, string)>();
+            if (doc.RootElement.TryGetProperty("flash", out var parts) && parts.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var part in parts.EnumerateObject())
+                {
+                    var file = Path.Combine(folder, Path.GetFileName(part.Value.GetString() ?? string.Empty));
+                    if (!part.Name.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                        || !uint.TryParse(part.Name.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var offset)
+                        || !File.Exists(file))
+                    {
+                        // Неполный образ записывать нельзя: плата осталась бы без загрузчика.
+                        flash.Clear();
+                        break;
+                    }
+
+                    flash.Add((offset, file));
+                }
+            }
+
+            var esptool = Path.Combine(folder, "esptool", "esptool.exe");
+            return new BundledTesterFirmware(version.Trim(), image, flash, File.Exists(esptool) ? esptool : null);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or IOException or InvalidOperationException)
         {
@@ -167,9 +208,15 @@ public sealed class TesterService
     }
 
     /// <summary>
-    /// Обновляет прошивку тестера образом из этой установки и дожидается его
-    /// возвращения с новой версией.
+    /// Ставит на тестер прошивку из этой установки и дожидается его с новой версией.
     /// </summary>
+    /// <remarks>
+    /// Прошитый тестер обновляется сам по протоколу: образ пишется в свободный
+    /// раздел, и при сбое остаётся прежняя прошивка. Тестер, который по протоколу
+    /// не отвечает (новая плата, чужая или старая прошивка), прошивается целиком
+    /// через встроенный загрузчик ESP32 — esptool из установки. Эталон, ключ и
+    /// очередь отметок лежат в разделах, которые при этом не стираются.
+    /// </remarks>
     public async Task<TesterInfo> UpdateFirmwareAsync(
         string portName,
         IProgress<string>? progress,
@@ -177,17 +224,34 @@ public sealed class TesterService
     {
         var bundled = FindBundledFirmware()
             ?? throw new TesterException("В этой установке ARDU_OTK нет прошивки тестера.");
-        var image = await File.ReadAllBytesAsync(bundled.Path, ct).ConfigureAwait(false);
 
-        await WithClientAsync(
-            portName,
-            async (client, c) =>
-            {
-                await client.HelloAsync(c).ConfigureAwait(false);
-                await client.UpdateFirmwareAsync(image, progress, c).ConfigureAwait(false);
-                return 0;
-            },
-            ct).ConfigureAwait(false);
+        TesterInfo? current = null;
+        try
+        {
+            progress?.Report("опрос тестера…");
+            current = await WithClientAsync(portName, (client, c) => client.HelloAsync(c, attempts: 2), ct).ConfigureAwait(false);
+        }
+        catch (TesterException) when (bundled.CanFlashFromScratch)
+        {
+            // Молчит — прошивка не наша. Пишется целиком ниже.
+        }
+
+        if (current is not null)
+        {
+            var image = await File.ReadAllBytesAsync(bundled.Path, ct).ConfigureAwait(false);
+            await WithClientAsync(
+                portName,
+                async (client, c) =>
+                {
+                    await client.UpdateFirmwareAsync(image, progress, c).ConfigureAwait(false);
+                    return 0;
+                },
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await FlashFromScratchAsync(portName, bundled, progress, ct).ConfigureAwait(false);
+        }
 
         // Тестер перезагружается в новую прошивку: ждём его на том же порту.
         progress?.Report("тестер перезагружается…");
@@ -210,6 +274,161 @@ public sealed class TesterService
                 // Ещё загружается.
             }
         }
+    }
+
+    /// <summary>Полная запись через встроенный загрузчик ESP32 (esptool).</summary>
+    private async Task FlashFromScratchAsync(
+        string portName,
+        BundledTesterFirmware bundled,
+        IProgress<string>? progress,
+        CancellationToken ct)
+    {
+        // Первая попытка — быстро; мост CH340/CP210x на длинном кабеле
+        // скорость 460800 может не держать, тогда — штатная 115200.
+        foreach (var baud in new[] { 460800, 115200 })
+        {
+            progress?.Report("прошивка через загрузчик ESP32…");
+            var (exitCode, tail) = await RunEsptoolAsync(bundled, portName, baud, progress, ct).ConfigureAwait(false);
+            if (exitCode == 0)
+            {
+                return;
+            }
+
+            LogLine?.Invoke(this, $"[ARDU_OTK] esptool завершился с кодом {exitCode} на {baud} бод");
+            if (baud == 115200)
+            {
+                throw new TesterException(
+                    "Тестер не прошит: загрузчик ESP32 не ответил. Проверьте, что тестер подключён разъёмом UART "
+                  + "и порт не занят другой программой. Если не помогает — зажмите BOOT, нажмите и отпустите RST, "
+                  + "отпустите BOOT и повторите. " + tail);
+            }
+        }
+    }
+
+    private async Task<(int ExitCode, string Tail)> RunEsptoolAsync(
+        BundledTesterFirmware bundled,
+        string portName,
+        int baud,
+        IProgress<string>? progress,
+        CancellationToken ct)
+    {
+        var start = new ProcessStartInfo(bundled.Esptool!)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+
+        // Аргументы списком: путь установки может содержать пробелы и кириллицу.
+        foreach (var arg in EsptoolArguments(bundled, portName, baud))
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        start.Environment["PYTHONIOENCODING"] = "utf-8";
+
+        using var process = new Process { StartInfo = start };
+        var last = string.Empty;
+        void OnLine(string? line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return;
+            }
+
+            last = line.Trim();
+            LogLine?.Invoke(this, last);
+            if (EsptoolPercent(last) is { } percent)
+            {
+                progress?.Report(string.Create(CultureInfo.CurrentCulture, $"прошивка через загрузчик: {percent}%"));
+            }
+        }
+
+        process.OutputDataReceived += (_, e) => OnLine(e.Data);
+        process.ErrorDataReceived += (_, e) => OnLine(e.Data);
+
+        try
+        {
+            process.Start();
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new TesterException("esptool не запустился: " + ex.Message, ex);
+        }
+
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        try
+        {
+            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Прерванная запись оставит плату без прошивки, но загрузчик в ПЗУ
+            // цел: следующая попытка прошьёт её заново.
+            process.Kill(entireProcessTree: true);
+            throw;
+        }
+
+        return (process.ExitCode, last);
+    }
+
+    /// <summary>Аргументы esptool для полной записи тестера.</summary>
+    public static IReadOnlyList<string> EsptoolArguments(BundledTesterFirmware bundled, string portName, int baud)
+    {
+        ArgumentNullException.ThrowIfNull(bundled);
+
+        var args = new List<string>
+        {
+            "--chip", "esp32s3",
+            "--port", portName,
+            "--baud", baud.ToString(CultureInfo.InvariantCulture),
+            // Сброс в загрузчик линиями DTR/RTS — на DevKit они разведены на EN и GPIO0.
+            "--before", "default-reset",
+            "--after", "hard-reset",
+            "write-flash",
+            "-z",
+        };
+
+        foreach (var (offset, path) in bundled.Flash.OrderBy(static p => p.Offset))
+        {
+            args.Add("0x" + offset.ToString("x", CultureInfo.InvariantCulture));
+            args.Add(path);
+        }
+
+        return args;
+    }
+
+    /// <summary>Процент из строки хода записи esptool; <c>null</c> — строка не о ходе.</summary>
+    public static int? EsptoolPercent(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        var percent = line.LastIndexOf('%');
+        if (percent <= 0)
+        {
+            return null;
+        }
+
+        var startIndex = percent;
+        while (startIndex > 0 && line[startIndex - 1] == ' ')
+        {
+            startIndex--;
+        }
+
+        percent = startIndex;
+        while (startIndex > 0 && (char.IsAsciiDigit(line[startIndex - 1]) || line[startIndex - 1] == '.'))
+        {
+            startIndex--;
+        }
+
+        return double.TryParse(line.AsSpan(startIndex, percent - startIndex), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            ? (int)Math.Clamp(value, 0, 100)
+            : null;
     }
 
     private static void EnsureProtocol(TesterInfo info)

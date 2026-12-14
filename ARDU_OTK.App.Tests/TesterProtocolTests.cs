@@ -194,10 +194,60 @@ public sealed class TesterProtocolTests
 
             var bundled = TesterService.FindBundledFirmware(dir);
             Assert.Equal("1.4.0", bundled?.Version);
+            Assert.False(bundled!.CanFlashFromScratch);
         }
         finally
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void Full_image_and_esptool_enable_flashing_from_scratch()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "otk-tester-full-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(dir, TesterService.FirmwareFolder);
+        Directory.CreateDirectory(Path.Combine(folder, "esptool"));
+        try
+        {
+            foreach (var name in new[] { TesterService.FirmwareImage, "bootloader.bin", "partitions.bin", "boot_app0.bin", "esptool/esptool.exe" })
+            {
+                File.WriteAllBytes(Path.Combine(folder, name), [1]);
+            }
+
+            File.WriteAllText(
+                Path.Combine(folder, TesterService.FirmwareManifest),
+                """
+                {"version":"0.19.0","chip":"ESP32-S3","flash":{"0x0":"bootloader.bin","0x8000":"partitions.bin","0xe000":"boot_app0.bin","0x10000":"esp32-tester.bin"}}
+                """);
+
+            var bundled = TesterService.FindBundledFirmware(dir)!;
+            Assert.True(bundled.CanFlashFromScratch);
+
+            var args = TesterService.EsptoolArguments(bundled, "COM17", 460800);
+            Assert.Equal(["--chip", "esp32s3", "--port", "COM17", "--baud", "460800"], args.Take(6));
+            Assert.Contains("write-flash", args);
+            var offsets = args.Where(a => a.StartsWith("0x", StringComparison.Ordinal)).ToList();
+            Assert.Equal(["0x0", "0x8000", "0xe000", "0x10000"], offsets);
+            Assert.EndsWith("esp32-tester.bin", args[^1], StringComparison.Ordinal);
+
+            // Отсутствующая часть образа — запись с нуля запрещена: плата осталась бы без загрузчика.
+            File.Delete(Path.Combine(folder, "bootloader.bin"));
+            Assert.False(TesterService.FindBundledFirmware(dir)!.CanFlashFromScratch);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Writing at 0x00020000 [=====>                        ]  21.3% 98304/461824 bytes...", 21)]
+    [InlineData("Writing at 0x0004c000... (100 %)", 100)]
+    [InlineData("Wrote 502544 bytes (321405 compressed) at 0x00010000 in 7.9 seconds.", null)]
+    [InlineData("Connecting....", null)]
+    public void Esptool_progress_is_read_from_its_output(string line, int? expected)
+    {
+        Assert.Equal(expected, TesterService.EsptoolPercent(line));
     }
 }

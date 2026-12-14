@@ -60,6 +60,8 @@ public sealed class StationSyncService : IAsyncDisposable
 
     private readonly SqliteCalibrationStore _store;
     private readonly Action _recordsAdded;
+    private readonly int _beaconPort;
+    private readonly int _syncPort;
     private readonly ConcurrentDictionary<string, PeerState> _peers = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _wake = new(0);
     private readonly CancellationTokenSource _stop = new();
@@ -71,10 +73,18 @@ public sealed class StationSyncService : IAsyncDisposable
     private volatile string _digest = string.Empty;
 
     /// <param name="recordsAdded">В реестр легли отметки от соседей или от тестера по Wi‑Fi.</param>
-    public StationSyncService(SqliteCalibrationStore store, Action recordsAdded)
+    /// <param name="beaconPort">UDP-порт маяков. Не штатный — только в тестах, рядом с рабочей станцией.</param>
+    /// <param name="syncPort">TCP-порт обмена.</param>
+    public StationSyncService(
+        SqliteCalibrationStore store,
+        Action recordsAdded,
+        int beaconPort = PrecheckSync.BeaconPort,
+        int syncPort = PrecheckSync.SyncPort)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _recordsAdded = recordsAdded ?? throw new ArgumentNullException(nameof(recordsAdded));
+        _beaconPort = beaconPort;
+        _syncPort = syncPort;
     }
 
     /// <summary>Состояние или соседи изменились. Приходит из фонового потока.</summary>
@@ -170,7 +180,7 @@ public sealed class StationSyncService : IAsyncDisposable
 
         try
         {
-            _session = Session.Open(key!, tag);
+            _session = Session.Open(key!, tag, _beaconPort, _syncPort);
         }
         catch (SocketException)
         {
@@ -208,14 +218,14 @@ public sealed class StationSyncService : IAsyncDisposable
 
     private async Task SendBeaconAsync(Session session, IPEndPoint? to, bool reply)
     {
-        var beacon = PrecheckSync.Beacon(session.Tag, _node, PrecheckSync.SyncPort, _digest);
+        var beacon = PrecheckSync.Beacon(session.Tag, _node, _syncPort, _digest);
         if (reply)
         {
             beacon["reply"] = true;
         }
 
         var bytes = Encoding.UTF8.GetBytes(beacon.ToJsonString());
-        var targets = to is null ? BroadcastTargets() : [to];
+        var targets = to is null ? BroadcastTargets(_beaconPort) : [to];
         foreach (var target in targets)
         {
             try
@@ -235,9 +245,9 @@ public sealed class StationSyncService : IAsyncDisposable
     /// маршрута по умолчанию, и станция с двумя сетевыми картами не видела бы
     /// цеховую сеть.
     /// </summary>
-    private static List<IPEndPoint> BroadcastTargets()
+    private static List<IPEndPoint> BroadcastTargets(int beaconPort)
     {
-        var targets = new List<IPEndPoint> { new(IPAddress.Broadcast, PrecheckSync.BeaconPort) };
+        var targets = new List<IPEndPoint> { new(IPAddress.Broadcast, beaconPort) };
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
@@ -260,7 +270,7 @@ public sealed class StationSyncService : IAsyncDisposable
                     broadcast[i] = (byte)(address[i] | ~mask[i]);
                 }
 
-                var endpoint = new IPEndPoint(new IPAddress(broadcast), PrecheckSync.BeaconPort);
+                var endpoint = new IPEndPoint(new IPAddress(broadcast), beaconPort);
                 if (!targets.Contains(endpoint))
                 {
                     targets.Add(endpoint);
@@ -697,15 +707,15 @@ public sealed class StationSyncService : IAsyncDisposable
         public CancellationTokenSource Cancel { get; } = new();
 
         /// <exception cref="SocketException">Порт занят.</exception>
-        public static Session Open(byte[] key, string tag)
+        public static Session Open(byte[] key, string tag, int beaconPort, int syncPort)
         {
             var udp = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
             try
             {
                 udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                udp.Client.Bind(new IPEndPoint(IPAddress.Any, PrecheckSync.BeaconPort));
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, beaconPort));
 
-                var listener = new TcpListener(IPAddress.Any, PrecheckSync.SyncPort);
+                var listener = new TcpListener(IPAddress.Any, syncPort);
                 listener.Start();
                 return new Session(key, tag, udp, listener);
             }

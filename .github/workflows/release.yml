@@ -62,13 +62,45 @@ jobs:
           PLATFORMIO_BUILD_FLAGS: -DTESTER_FW_VERSION=\"${{ steps.version.outputs.value }}\"
         run: pio run -e esp32s3
 
+      # Полный образ (загрузчик, разделы, выбор OTA-раздела, приложение) и
+      # esptool нужны станции, чтобы прошить тестер с нуля через встроенный
+      # загрузчик ESP32: обновлять себя по протоколу умеет только уже
+      # прошитый тестер. Версия esptool и хэш архива закреплены.
       - name: Положить прошивку тестера в пакет
         shell: pwsh
         run: |
           $dir = New-Item -ItemType Directory -Force publish/Tester
-          Copy-Item firmware/esp32-tester/.pio/build/esp32s3/firmware.bin (Join-Path $dir esp32-tester.bin)
-          @{ version = '${{ steps.version.outputs.value }}'; chip = 'ESP32-S3' } |
-            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dir esp32-tester.json)
+          $build = 'firmware/esp32-tester/.pio/build/esp32s3'
+          Copy-Item "$build/firmware.bin" (Join-Path $dir esp32-tester.bin)
+          Copy-Item "$build/bootloader.bin" (Join-Path $dir bootloader.bin)
+          Copy-Item "$build/partitions.bin" (Join-Path $dir partitions.bin)
+          Copy-Item "$env:USERPROFILE/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" (Join-Path $dir boot_app0.bin)
+          @{
+            version = '${{ steps.version.outputs.value }}'
+            chip = 'ESP32-S3'
+            flash = [ordered]@{
+              '0x0' = 'bootloader.bin'
+              '0x8000' = 'partitions.bin'
+              '0xe000' = 'boot_app0.bin'
+              '0x10000' = 'esp32-tester.bin'
+            }
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dir esp32-tester.json)
+
+      - name: Положить esptool в пакет
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP esptool.zip
+          Invoke-WebRequest https://github.com/espressif/esptool/releases/download/v5.7.0/esptool-v5.7.0-windows-amd64.zip -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne 'C97911246149141EAB535B3A6DD5367CD3C16BA17098BCE27AC6AF780708C9E9') {
+            throw "Хэш архива esptool не совпал: $hash"
+          }
+          $unpacked = Join-Path $env:RUNNER_TEMP esptool
+          Expand-Archive $zip -DestinationPath $unpacked -Force
+          $dir = New-Item -ItemType Directory -Force publish/Tester/esptool
+          Copy-Item (Join-Path $unpacked 'esptool-windows-amd64/esptool.exe') $dir
+          Copy-Item (Join-Path $unpacked 'esptool-windows-amd64/LICENSE') $dir
+          Copy-Item (Join-Path $unpacked 'esptool-windows-amd64/README.md') $dir
 
       # Дельты считаются относительно предыдущих релизов, поэтому их надо
       # положить рядом. На самом первом релизе скачивать нечего — шаг

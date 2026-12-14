@@ -189,7 +189,8 @@ public sealed class StationSyncTests : IDisposable
         await store.SetSyncEnabledAsync(true);
 
         var added = 0;
-        await using var service = new StationSyncService(store, () => Interlocked.Increment(ref added));
+        var (beaconPort, syncPort) = FreePorts();
+        await using var service = new StationSyncService(store, () => Interlocked.Increment(ref added), beaconPort, syncPort);
         service.Start();
 
         var deadline = DateTime.UtcNow.AddSeconds(10);
@@ -202,7 +203,7 @@ public sealed class StationSyncTests : IDisposable
 
         // Тестер по Wi‑Fi: отметка без источника, станция становится им.
         var record = Signed(key);
-        var push = await ExchangeAsync(new JsonObject
+        var push = await ExchangeAsync(syncPort, new JsonObject
         {
             ["op"] = "push",
             ["tag"] = tag,
@@ -211,7 +212,7 @@ public sealed class StationSyncTests : IDisposable
         Assert.True(push["ok"]!.GetValue<bool>());
 
         // Повтор (подтверждение потерялось) — тоже «принято», но без дубля.
-        var again = await ExchangeAsync(new JsonObject
+        var again = await ExchangeAsync(syncPort, new JsonObject
         {
             ["op"] = "push",
             ["tag"] = tag,
@@ -222,7 +223,7 @@ public sealed class StationSyncTests : IDisposable
         Assert.Equal(1, added);
 
         // Поддельная отметка не принимается.
-        var forged = await ExchangeAsync(new JsonObject
+        var forged = await ExchangeAsync(syncPort, new JsonObject
         {
             ["op"] = "push",
             ["tag"] = tag,
@@ -232,7 +233,7 @@ public sealed class StationSyncTests : IDisposable
 
         // Сосед с пустым вектором получает отметку с источником-станцией.
         using var client = new TcpClient();
-        await client.ConnectAsync("127.0.0.1", PrecheckSync.SyncPort);
+        await client.ConnectAsync("127.0.0.1", syncPort);
         await using var stream = client.GetStream();
         var line = new LineChannelForTests(stream);
         await line.WriteAsync(new JsonObject { ["op"] = "sync", ["tag"] = tag, ["node"] = "peer", ["vector"] = new JsonObject() });
@@ -256,7 +257,8 @@ public sealed class StationSyncTests : IDisposable
         await store.SetSyncEnabledAsync(true);
         var own = await store.AddLocalPrecheckAsync(Signed(key, uid: "AA01"));
 
-        await using var service = new StationSyncService(store, () => { });
+        var (beaconPort, syncPort) = FreePorts();
+        await using var service = new StationSyncService(store, () => { }, beaconPort, syncPort);
         service.Start();
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (service.State != SyncState.Running && DateTime.UtcNow < deadline)
@@ -294,7 +296,7 @@ public sealed class StationSyncTests : IDisposable
         {
             var beacon = PrecheckSync.Beacon(tag, "peer-node", port, "DIFFERENT");
             var bytes = Encoding.UTF8.GetBytes(beacon.ToJsonString());
-            await udp.SendAsync(bytes, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, PrecheckSync.BeaconPort));
+            await udp.SendAsync(bytes, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, beaconPort));
         }
 
         var (request, incoming) = await server.WaitAsync(TimeSpan.FromSeconds(15));
@@ -315,10 +317,26 @@ public sealed class StationSyncTests : IDisposable
         Assert.Equal("peer-node", received?.OriginNode);
     }
 
-    private static async Task<JsonObject> ExchangeAsync(JsonObject request)
+    /// <summary>
+    /// Свободные порты: штатные 47820/47821 может держать ARDU_OTK, запущенный
+    /// на той же машине с включённым обменом.
+    /// </summary>
+    private static (int Beacon, int Sync) FreePorts()
+    {
+        var tcp = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        tcp.Start();
+        var syncPort = ((System.Net.IPEndPoint)tcp.LocalEndpoint).Port;
+        tcp.Stop();
+
+        using var udp = new UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var beaconPort = ((System.Net.IPEndPoint)udp.Client.LocalEndPoint!).Port;
+        return (beaconPort, syncPort);
+    }
+
+    private static async Task<JsonObject> ExchangeAsync(int port, JsonObject request)
     {
         using var client = new TcpClient();
-        await client.ConnectAsync("127.0.0.1", PrecheckSync.SyncPort);
+        await client.ConnectAsync("127.0.0.1", port);
         await using var stream = client.GetStream();
         var line = new LineChannelForTests(stream);
         await line.WriteAsync(request);

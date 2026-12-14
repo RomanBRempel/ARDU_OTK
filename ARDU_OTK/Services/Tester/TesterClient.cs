@@ -47,9 +47,9 @@ public sealed class TesterClient
 
     public TesterClient(TesterLink link) => _link = link ?? throw new ArgumentNullException(nameof(link));
 
-    public async Task<TesterInfo> HelloAsync(CancellationToken ct = default)
+    public async Task<TesterInfo> HelloAsync(CancellationToken ct = default, int attempts = 3)
     {
-        var r = await _link.RequestAsync(new JsonObject { ["cmd"] = "hello" }, ct: ct).ConfigureAwait(false);
+        var r = await _link.RequestAsync(new JsonObject { ["cmd"] = "hello" }, attempts: attempts, ct: ct).ConfigureAwait(false);
 
         TesterReferenceInfo? reference = r["reference"] is JsonObject o
             ? new TesterReferenceInfo(

@@ -91,6 +91,7 @@ public sealed partial class TesterPage : Page
         FirmwareButton.IsEnabled = _work is null;
         FirmwareText.Text = info is null
             ? $"Прошивка в установке: {bundled.Version}."
+              + (bundled.CanFlashFromScratch ? " Тестер без прошивки ARDU_OTK прошивается через загрузчик ESP32." : string.Empty)
             : TesterService.NeedsUpdate(info, bundled)
                 ? $"Прошивка тестера {info.Firmware}, в установке {bundled.Version} — обновите."
                 : $"Прошивка тестера актуальна ({info.Firmware}).";
