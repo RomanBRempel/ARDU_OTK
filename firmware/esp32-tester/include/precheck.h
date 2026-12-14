@@ -104,4 +104,10 @@ private:
     };
     std::vector<Fix> fixes_;
     bool fix_round_ = false;
+
+    // Короткий обрыв HEARTBEAT посреди сверки — не повод считать её проваленной
+    // до переподключения борта: сверка начинается заново, как только связь
+    // вернулась. Не больше kLinkRetries раз за подключение.
+    static constexpr uint8_t kLinkRetries = 3;
+    uint8_t link_retries_ = 0;
 };

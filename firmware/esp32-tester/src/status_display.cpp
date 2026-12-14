@@ -137,7 +137,12 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
     const bool status_changed = (res.status != last_drawn_status_);
     const bool hb_changed = (res.hb_count != last_drawn_hb_);
     const bool pre_changed = (pre.phase != last_drawn_pre_) || (pre.received != last_drawn_received_);
-    if (!status_changed && !hb_changed && !pre_changed && (now - last_oled_ms_ < 250)) {
+    // Смена состояния рисуется сразу; счётчики (HEARTBEAT, принятые параметры)
+    // — не чаще 4 раз в секунду. Полная перерисовка по I2C занимает ~90 мс:
+    // на каждом принятом параметре цикл замедлялся так, что буфер USB
+    // переполнялся посреди чтения таблицы и вместе с байтами терял HEARTBEAT.
+    const bool phase_changed = status_changed || (pre.phase != last_drawn_pre_);
+    if (!phase_changed && (!(hb_changed || pre_changed) || now - last_oled_ms_ < 250)) {
         return;
     }
     last_oled_ms_ = now;

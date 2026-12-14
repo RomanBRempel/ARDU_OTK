@@ -123,6 +123,10 @@ public sealed class TesterNetworkTests : IDisposable
         Assert.Contains("3", TesterCheck.Parse(JsonNode.Parse("""{"fc":"ARDUPILOT_OK","phase":"fail","mismatches":3}"""))!.Text, StringComparison.Ordinal);
         Assert.Contains("no UID", TesterCheck.Parse(JsonNode.Parse("""{"fc":"ARDUPILOT_OK","phase":"error","message":"no UID"}"""))!.Text, StringComparison.Ordinal);
         Assert.Null(TesterCheck.Parse(null));
+
+        var lost = TesterCheck.Parse(JsonNode.Parse("""{"fc":"ARDUPILOT_OK","phase":"error","message":"FC link lost","usbDropped":5120,"linkRetries":3,"led":"orange"}"""))!.Text;
+        Assert.Contains("5120", lost, StringComparison.Ordinal);
+        Assert.Contains("перезапущена", lost, StringComparison.Ordinal);
     }
 
     [Fact]

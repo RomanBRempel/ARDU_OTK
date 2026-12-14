@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "otk_lock.h"
 #include "otk_records.h"
 #include "otk_util.h"
 
@@ -89,11 +90,15 @@ void OtkProtocol::send(JsonDocument &resp) {
     snprintf(crc_text, sizeof(crc_text), "%08lX",
              static_cast<unsigned long>(otk::crc32(reinterpret_cast<const uint8_t *>(json.c_str()), json.length())));
 
-    Serial.print(kPrefix);
-    Serial.print(json);
-    Serial.print('*');
-    Serial.print(crc_text);
-    Serial.print('\n');
+    // Одной записью: журнал других задач не вклинится посреди кадра.
+    String frame;
+    frame.reserve(json.length() + 16);
+    frame += kPrefix;
+    frame += json;
+    frame += '*';
+    frame += crc_text;
+    frame += '\n';
+    Serial.write(reinterpret_cast<const uint8_t *>(frame.c_str()), frame.length());
 }
 
 static bool fail(JsonDocument &resp, const String &error) {
@@ -103,6 +108,9 @@ static bool fail(JsonDocument &resp, const String &error) {
 }
 
 void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
+    // Команды с USB и по сети приходят из разных задач и меняют общее состояние.
+    otk::Guard guard;
+
     const String cmd = req["cmd"] | "";
     String error;
     resp["ok"] = true;

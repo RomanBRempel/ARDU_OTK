@@ -74,6 +74,14 @@ void Precheck::update() {
     if (checker_->sessionId() != session_) {
         session_ = checker_->sessionId();
         reset();
+        link_retries_ = 0;
+    }
+
+    if (view_.phase == PrecheckPhase::ERROR && strcmp(view_.message, "FC link lost") == 0 &&
+        res.status == CheckStatus::ARDUPILOT_OK && link_retries_ < kLinkRetries) {
+        link_retries_++;
+        Serial.printf("[PRECHECK] FC link is back, restarting check (%u/%u)\n", link_retries_, kLinkRetries);
+        reset();
     }
 
     switch (view_.phase) {
@@ -519,5 +527,11 @@ void Precheck::describe(JsonObject out) const {
     }
     if (view_.message[0] != '\0') {
         out["message"] = view_.message;
+    }
+    if (usb_->dropped() > 0) {
+        out["usbDropped"] = usb_->dropped();
+    }
+    if (link_retries_ > 0) {
+        out["linkRetries"] = link_retries_;
     }
 }

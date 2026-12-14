@@ -131,11 +131,17 @@ void UsbCdcHost::ringPush(const uint8_t *data, size_t len) {
         if (next == rx_tail_) {
             // Переполнение буфера — отбрасываем самый старый байт
             rx_tail_ = (rx_tail_ + 1) % kRxRingSize;
+            dropped_ = dropped_ + 1;
         }
         rx_ring_[rx_head_] = data[i];
         rx_head_ = next;
     }
     portEXIT_CRITICAL(&ring_mux_);
+
+    // Вызывается из задачи клиента USB (не из прерывания).
+    if (rx_notify_ != nullptr && len > 0) {
+        xTaskNotifyGive(rx_notify_);
+    }
 }
 
 void UsbCdcHost::ringClear() {

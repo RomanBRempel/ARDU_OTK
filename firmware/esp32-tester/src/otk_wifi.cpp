@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 
 #include "config.h"
+#include "otk_lock.h"
 #include "otk_records.h"
 #include "otk_remote.h"
 #include "otk_util.h"
@@ -291,17 +292,23 @@ bool OtkWifi::pushOne() {
         return false;
     }
 
-    WiFiClient client;
-    if (!client.connect(station_, station_port_, kTcpConnectMs)) {
-        Serial.printf("[WIFI] station %s:%u unreachable\n", station_.toString().c_str(), station_port_);
-        return false;
-    }
+    String line;
+    {
+        // Обмен со станцией — секунды: на это время блокировка отпущена,
+        // задача полётника продолжает разбирать MAVLink.
+        otk::Unguard unguard;
+        WiFiClient client;
+        if (!client.connect(station_, station_port_, kTcpConnectMs)) {
+            Serial.printf("[WIFI] station %s:%u unreachable\n", station_.toString().c_str(), station_port_);
+            return false;
+        }
 
-    serializeJson(request, client);
-    client.print('\n');
-    client.setTimeout(kTcpReplyMs / 1000);
-    const String line = client.readStringUntil('\n');
-    client.stop();
+        serializeJson(request, client);
+        client.print('\n');
+        client.setTimeout(kTcpReplyMs / 1000);
+        line = client.readStringUntil('\n');
+        client.stop();
+    }
 
     JsonDocument reply;
     if (deserializeJson(reply, line) != DeserializationError::Ok || !(reply["ok"] | false)) {

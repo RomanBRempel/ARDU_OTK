@@ -42,6 +42,14 @@ public:
 
     // Неблокирующее чтение принятых байтов из кольцевого буфера
     size_t available() const;
+
+    /// Байт, потерянных из-за переполнения буфера приёма с запуска: потеря
+    /// режет кадры MAVLink, и тестер может принять её за обрыв связи.
+    uint32_t dropped() const { return dropped_; }
+
+    /// Задача, которую будить, когда пришли байты: разбор MAVLink идёт по
+    /// событию, а не опросом в цикле.
+    void setRxNotify(TaskHandle_t task) { rx_notify_ = task; }
     int read();
 
     // Асинхронная отправка данных в Bulk OUT эндпоинт полетного контроллера
@@ -110,6 +118,8 @@ private:
     mutable portMUX_TYPE ring_mux_ = portMUX_INITIALIZER_UNLOCKED;
     mutable portMUX_TYPE state_mux_ = portMUX_INITIALIZER_UNLOCKED;
     uint8_t rx_ring_[kRxRingSize] = {};
+    volatile uint32_t dropped_ = 0;
+    TaskHandle_t rx_notify_ = nullptr;
     volatile size_t rx_head_ = 0;
     volatile size_t rx_tail_ = 0;
 };
