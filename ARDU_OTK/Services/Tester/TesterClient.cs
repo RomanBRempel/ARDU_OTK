@@ -21,13 +21,22 @@ public sealed record TesterInfo(
     bool KeySet,
     string Transport,
     int Queue,
-    TesterReferenceInfo? Reference);
+    TesterReferenceInfo? Reference,
+    string Ssid = "");
+
+/// <summary>Канал, которым тестер отдаёт отметки.</summary>
+public sealed record TesterTransport(string Mode, string Ssid, string Password)
+{
+    public static TesterTransport Usb { get; } = new("usb", string.Empty, string.Empty);
+
+    public static TesterTransport Wifi(string ssid, string password) => new("wifi", ssid, password);
+}
 
 /// <summary>Команды протокола тестера поверх <see cref="TesterLink"/>.</summary>
 public sealed class TesterClient
 {
     /// <summary>Версия протокола, которую понимает станция.</summary>
-    public const int ProtocolVersion = 1;
+    public const int ProtocolVersion = 2;
 
     private const int ItemsPerFrame = 32;
 
@@ -56,7 +65,8 @@ public sealed class TesterClient
             r["keySet"]?.GetValue<bool>() ?? false,
             Str(r, "transport"),
             r["queue"]?.GetValue<int>() ?? 0,
-            reference);
+            reference,
+            Str(r, "ssid"));
     }
 
     public Task SyncTimeAsync(CancellationToken ct = default) =>
@@ -68,8 +78,18 @@ public sealed class TesterClient
         return _link.RequestAsync(new JsonObject { ["cmd"] = "key", ["hex"] = Convert.ToHexString(key) }, ct: ct);
     }
 
-    public Task SetTransportAsync(string mode, CancellationToken ct = default) =>
-        _link.RequestAsync(new JsonObject { ["cmd"] = "transport", ["mode"] = mode }, ct: ct);
+    public Task SetTransportAsync(TesterTransport transport, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        var request = new JsonObject { ["cmd"] = "transport", ["mode"] = transport.Mode };
+        if (transport.Mode == "wifi")
+        {
+            request["ssid"] = transport.Ssid;
+            request["password"] = transport.Password;
+        }
+
+        return _link.RequestAsync(request, ct: ct);
+    }
 
     /// <summary>Загружает компактный эталон. Действующим он становится только целиком.</summary>
     public async Task LoadReferenceAsync(TesterReference reference, IProgress<string>? progress, CancellationToken ct = default)

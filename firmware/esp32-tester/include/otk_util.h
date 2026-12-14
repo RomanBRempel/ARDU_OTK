@@ -15,6 +15,10 @@ bool hmacSha256Base64(const uint8_t *key, size_t key_len,
                       const uint8_t *data, size_t len,
                       String &out);
 
+/// Метка сети в маяках станций: первые 8 байт HMAC-SHA256(ключ, "ardu-otk/beacon/v1"),
+/// 16 hex-знаков в верхнем регистре (PrecheckSync.NetworkTag на станции).
+String networkTag(const uint8_t *key32);
+
 /// Случайный UUID v4 в виде "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx" (нижний регистр).
 String uuid4();
 

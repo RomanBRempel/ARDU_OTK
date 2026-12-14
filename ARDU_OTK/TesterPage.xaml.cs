@@ -100,7 +100,7 @@ public sealed partial class TesterPage : Page
     {
         InfoText.Text = string.Create(
             CultureInfo.CurrentCulture,
-            $"{info.Chip} · {info.Mac} · ключ сети {(info.KeySet ? "задан" : "не задан")} · канал {info.Transport} · неотданных отметок {info.Queue}");
+            $"{info.Chip} · {info.Mac} · ключ сети {(info.KeySet ? "задан" : "не задан")} · канал {(info.Transport == "wifi" ? "Wi‑Fi «" + info.Ssid + "»" : "USB")} · неотданных отметок {info.Queue}");
         ReferenceText.Text = info.Reference is { } r
             ? string.Create(CultureInfo.CurrentCulture, $"Эталон: {r.Name} · {r.Params} параметров · прошивка {(r.Firmware.Length == 0 ? "любая" : r.Firmware)}")
             : "Эталон не загружен.";
@@ -178,13 +178,34 @@ public sealed partial class TesterPage : Page
             return;
         }
 
+        var transport = (TransportBox.SelectedItem as ComboBoxItem)?.Tag as string == "wifi"
+            ? TesterTransport.Wifi(SsidBox.Text.Trim(), WifiPasswordBox.Password)
+            : TesterTransport.Usb;
+        if (transport.Mode == "wifi" && transport.Ssid.Length == 0)
+        {
+            ShowError("Укажите сеть Wi‑Fi, через которую тестер будет отдавать отметки.");
+            return;
+        }
+
         await RunAsync("загрузка эталона", async (port, progress, ct) =>
         {
-            var info = await _services.Tester.ConfigureAsync(port, reference, progress, ct);
+            var info = await _services.Tester.ConfigureAsync(port, reference, transport, progress, ct);
             ShowInfo(info);
             ProgressText.Text = "эталон загружен";
             ShowSuccess($"Эталон «{reference.Name}» загружен в тестер.");
         });
+    }
+
+    private void OnTransportChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SsidBox is null)
+        {
+            return;
+        }
+
+        var wifi = (TransportBox.SelectedItem as ComboBoxItem)?.Tag as string == "wifi";
+        SsidBox.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
+        WifiPasswordBox.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OnCollectClick(object sender, RoutedEventArgs e) =>

@@ -41,6 +41,10 @@ public sealed class AppServices
         Store = new SqliteCalibrationStore(Paths, Updates.CurrentVersion ?? "0.0.0-dev");
         Network = new NetworkService(Store);
         Tester = new Tester.TesterService(Store);
+        Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
+
+        // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.
+        PrecheckChanged += (_, _) => Sync.Nudge();
 
         Updates.IsBusy = () =>
         {
@@ -71,6 +75,9 @@ public sealed class AppServices
     /// <summary>Тестер ESP32: настройка, отметки, прошивка.</summary>
     public Tester.TesterService Tester { get; }
 
+    /// <summary>Обмен отметками со станциями в локальной сети и приём от тестеров по Wi‑Fi.</summary>
+    public Sync.StationSyncService Sync { get; }
+
     /// <summary>
     /// Идёт процедура либо открыт прогон: стенд нельзя ни обновлять, ни
     /// передавать другому пользователю.
@@ -100,6 +107,9 @@ public sealed class AppServices
         {
             await Store.InitializeAsync(ct).ConfigureAwait(false);
             await Store.SweepAbandonedRunsAsync(ct).ConfigureAwait(false);
+
+            // Обмен со станциями — только после миграций: служба сразу читает реестр.
+            Sync.Start();
         },
         ct);
 

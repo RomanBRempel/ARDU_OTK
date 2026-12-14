@@ -85,10 +85,12 @@ public sealed class TesterService
     public async Task<TesterInfo> ConfigureAsync(
         string portName,
         CalibrationReference reference,
+        TesterTransport transport,
         IProgress<string>? progress,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(reference);
+        ArgumentNullException.ThrowIfNull(transport);
 
         var network = await _store.GetNetworkStateAsync(ct).ConfigureAwait(false);
         var key = PrecheckSignature.DeriveKey(network.NetworkCode)
@@ -107,7 +109,7 @@ public sealed class TesterService
                 progress?.Report("время и ключ сети");
                 await client.SyncTimeAsync(c).ConfigureAwait(false);
                 await client.SetKeyAsync(key, c).ConfigureAwait(false);
-                await client.SetTransportAsync("usb", c).ConfigureAwait(false);
+                await client.SetTransportAsync(transport, c).ConfigureAwait(false);
 
                 await client.LoadReferenceAsync(compact, progress, c).ConfigureAwait(false);
                 return await client.HelloAsync(c).ConfigureAwait(false);

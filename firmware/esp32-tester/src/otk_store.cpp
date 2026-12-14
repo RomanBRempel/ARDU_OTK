@@ -44,6 +44,8 @@ bool OtkStore::begin() {
     next_seq_ = prefs.getUInt("qseq", 1);
     has_key_ = prefs.getBytes("key", key_, sizeof(key_)) == sizeof(key_);
     transport_ = prefs.getString("transport", "usb");
+    ssid_ = prefs.getString("ssid", "");
+    wifi_password_ = prefs.getString("wpass", "");
     prefs.end();
 
     loadReference();
@@ -209,13 +211,27 @@ bool OtkStore::setKey(const uint8_t *key32) {
     return ok;
 }
 
-bool OtkStore::setTransport(const char *mode) {
+bool OtkStore::setTransport(const char *mode, const char *ssid, const char *password) {
     Preferences prefs;
     prefs.begin(kNvs, false);
     bool ok = prefs.putString("transport", mode) > 0;
+    // Пустая строка в NVS не пишется (putString возвращает 0), поэтому сеть
+    // и пароль стираются ключом, а не записью пустого значения.
+    if (ok && ssid && *ssid) {
+        ok = prefs.putString("ssid", ssid) > 0;
+    } else {
+        prefs.remove("ssid");
+    }
+    if (ok && password && *password) {
+        ok = prefs.putString("wpass", password) > 0;
+    } else {
+        prefs.remove("wpass");
+    }
     prefs.end();
     if (ok) {
         transport_ = mode;
+        ssid_ = ssid ? ssid : "";
+        wifi_password_ = password ? password : "";
     }
     return ok;
 }

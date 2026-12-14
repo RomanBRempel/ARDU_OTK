@@ -6,6 +6,7 @@
 #include "otk_store.h"
 #include "precheck.h"
 #include "otk_protocol.h"
+#include "otk_wifi.h"
 
 static UsbCdcHost g_usb_host;
 static ArduPilotChecker g_checker;
@@ -13,6 +14,7 @@ static StatusDisplay g_display;
 static OtkStore g_store;
 static Precheck g_precheck;
 static OtkProtocol g_protocol;
+static OtkWifi g_wifi;
 
 void setup() {
     // Кадр протокола станции с куском прошивки — до ~3 КБ: штатного буфера в 256 байт мало.
@@ -31,6 +33,7 @@ void setup() {
     g_checker.begin();
     g_precheck.begin(g_store, g_checker, g_usb_host);
     g_protocol.begin(g_store, g_precheck);
+    g_wifi.begin(g_store);
 
     if (!g_usb_host.begin(USB_CDC_BAUDRATE)) {
         Serial.println("[MAIN] FATAL: USB Host failed to start!");
@@ -45,6 +48,10 @@ void loop() {
     // чтение тысячи параметров одновременно растягивают обе операции.
     if (!g_protocol.updating()) {
         g_precheck.update();
+
+        // Отправка по Wi‑Fi ждёт, пока тестер читает параметры борта: TCP-обмен
+        // со станцией блокирует цикл на секунды, а поток PARAM_VALUE ждать не будет.
+        g_wifi.update(g_precheck.view().phase == PrecheckPhase::READING);
     }
 
     g_display.update(g_checker.result(), g_precheck.view());

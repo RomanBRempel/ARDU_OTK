@@ -19,6 +19,13 @@ public sealed partial class SqliteCalibrationStore
     private const string SettingNodeId = "workstation.nodeId";
 
     /// <summary>
+    /// Обмен отметками со станциями в локальной сети включён. Отдельный ключ, а
+    /// не поле <see cref="WorkstationSettings"/>: та сохраняется целиком, и
+    /// экран, не знающий об обмене, выключал бы его при каждом сохранении.
+    /// </summary>
+    private const string SettingSyncEnabled = "workstation.syncEnabled";
+
+    /// <summary>
     /// Отметки предпроверки — текущая форма, для создания базы с нуля.
     /// </summary>
     /// <remarks>
@@ -227,6 +234,178 @@ public sealed partial class SqliteCalibrationStore
             }
 
             return records;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // --- Обмен со станциями -------------------------------------------------
+
+    /// <summary>Включён ли обмен отметками со станциями. По умолчанию выключен.</summary>
+    public async Task<bool> GetSyncEnabledAsync(CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            var values = await ReadSettingsAsync(connection, null, SettingSyncEnabled, ct).ConfigureAwait(false);
+            return values.TryGetValue(SettingSyncEnabled, out var text) && text == "1";
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task SetSyncEnabledAsync(bool enabled, CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                await UpsertSettingAsync(connection, transaction, SettingSyncEnabled, enabled ? "1" : "0",
+                    FormatUtc(DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+                await CommitAsync(transaction, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Версионный вектор: старший номер подписанной отметки по каждому источнику.
+    /// </summary>
+    /// <remarks>
+    /// Неподписанные (местные) отметки в вектор не входят: соседям они не
+    /// выдаются, и номер, которого сосед никогда не получит, держал бы векторы
+    /// станций навсегда разными.
+    /// </remarks>
+    public async Task<IReadOnlyDictionary<string, long>> GetPrecheckVectorAsync(CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT OriginNode, MAX(OriginSeq)
+                FROM Precheck
+                WHERE Signature <> ''
+                GROUP BY OriginNode;
+                """;
+
+            var vector = new Dictionary<string, long>(StringComparer.Ordinal);
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                vector[reader.GetString(0)] = reader.GetInt64(1);
+            }
+
+            return vector;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Подписанные отметки источника с номером больше заданного, по возрастанию номера.</summary>
+    public async Task<IReadOnlyList<PrecheckRecord>> ListPrechecksAfterAsync(
+        string originNode,
+        long afterSeq,
+        int limit,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(originNode);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT {PrecheckColumns}
+                FROM Precheck
+                WHERE OriginNode = $node AND OriginSeq > $after AND Signature <> ''
+                ORDER BY OriginSeq
+                LIMIT $limit;
+                """;
+            AddParameter(command, "$node", originNode);
+            AddParameter(command, "$after", afterSeq);
+            AddParameter(command, "$limit", limit);
+
+            var records = new List<PrecheckRecord>();
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                records.Add(ReadPrecheck(reader));
+            }
+
+            return records;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Принимает отметку от соседней станции, сохраняя её источник и номер.
+    /// Подпись проверяет вызывающий.
+    /// </summary>
+    /// <returns><c>true</c> — добавлена; <c>false</c> — уже была (или место её номера занято).</returns>
+    public async Task<bool> AddReplicatedPrecheckAsync(PrecheckRecord record, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentException.ThrowIfNullOrWhiteSpace(record.OriginNode);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(record.OriginSeq);
+        ThrowIfDisposed();
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                // Записи неизменяемы, поэтому совпадение ключа или пары
+                // (источник, номер) значит «уже есть»: перезаписывать нечего.
+                var known = await ScalarAsync(
+                    connection,
+                    transaction,
+                    "SELECT COUNT(*) FROM Precheck WHERE Id = $id OR (OriginNode = $node AND OriginSeq = $seq);",
+                    ct,
+                    ("$id", record.Id.ToString("D", CultureInfo.InvariantCulture)),
+                    ("$node", record.OriginNode),
+                    ("$seq", record.OriginSeq)).ConfigureAwait(false);
+                if (Convert.ToInt64(known, CultureInfo.InvariantCulture) > 0)
+                {
+                    return false;
+                }
+
+                await InsertPrecheckAsync(
+                    connection,
+                    transaction,
+                    record with { ReceivedUtc = ParseUtc(FormatUtc(DateTimeOffset.UtcNow)) },
+                    ct).ConfigureAwait(false);
+                await CommitAsync(transaction, ct).ConfigureAwait(false);
+                return true;
+            }
         }
         finally
         {

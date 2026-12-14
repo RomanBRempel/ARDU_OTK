@@ -14,6 +14,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -83,7 +84,47 @@
             </StackPanel>
         </Border>
 
+        <!--
+            Канал доставки отметок. По Wi‑Fi тестер сам находит любую станцию
+            своей сети ОТК в цехе и отдаёт ей отметки, без кабеля. Сеть и
+            пароль Wi‑Fi уходят на тестер вместе с эталоном.
+        -->
         <Grid Grid.Row="4" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <ComboBox
+                x:Name="TransportBox"
+                MinWidth="160"
+                Header="Канал отметок"
+                SelectedIndex="0"
+                SelectionChanged="OnTransportChanged">
+                <ComboBoxItem Content="USB" Tag="usb" />
+                <ComboBoxItem Content="Wi‑Fi" Tag="wifi" />
+            </ComboBox>
+
+            <TextBox
+                x:Name="SsidBox"
+                Grid.Column="1"
+                MinWidth="200"
+                Header="Сеть Wi‑Fi"
+                MaxLength="32"
+                Visibility="Collapsed" />
+
+            <PasswordBox
+                x:Name="WifiPasswordBox"
+                Grid.Column="2"
+                MinWidth="200"
+                Header="Пароль Wi‑Fi"
+                MaxLength="63"
+                Visibility="Collapsed" />
+        </Grid>
+
+        <Grid Grid.Row="5" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -129,7 +170,7 @@
         <!--  Журнал тестера: строки, которые он пишет в тот же порт.  -->
         <TextBox
             x:Name="LogBox"
-            Grid.Row="5"
+            Grid.Row="6"
             AcceptsReturn="True"
             FontFamily="Consolas"
             IsReadOnly="True"

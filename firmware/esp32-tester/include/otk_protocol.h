@@ -10,7 +10,7 @@
 // Описание — docs/esp32-tester-protocol.md в репозитории ARDU_OTK.
 class OtkProtocol {
 public:
-    static constexpr int kVersion = 1;
+    static constexpr int kVersion = 2;
 
     void begin(OtkStore &store, Precheck &precheck);
     void update();

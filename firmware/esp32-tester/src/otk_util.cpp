@@ -39,6 +39,22 @@ bool hmacSha256Base64(const uint8_t *key, size_t key_len,
     return true;
 }
 
+String networkTag(const uint8_t *key32) {
+    static const char kInfo[] = "ardu-otk/beacon/v1";
+    uint8_t mac[32];
+    const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (info == nullptr ||
+        mbedtls_md_hmac(info, key32, 32, reinterpret_cast<const uint8_t *>(kInfo), sizeof(kInfo) - 1, mac) != 0) {
+        return String();
+    }
+
+    char text[17];
+    for (int i = 0; i < 8; ++i) {
+        snprintf(text + i * 2, 3, "%02X", mac[i]);
+    }
+    return String(text);
+}
+
 String uuid4() {
     uint8_t b[16];
     esp_fill_random(b, sizeof(b));

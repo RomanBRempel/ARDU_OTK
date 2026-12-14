@@ -5,12 +5,12 @@
 #include <string.h>
 
 #include "config.h"
+#include "otk_records.h"
 #include "otk_util.h"
 
 namespace {
 constexpr const char *kPrefix = "@OTK ";
 constexpr size_t kPrefixLen = 5;
-constexpr const char *kFormatTag = "ardu-otk-precheck/1"; // PrecheckSignature.FormatTag
 } // namespace
 
 void OtkProtocol::begin(OtkStore &store, Precheck &precheck) {
@@ -159,11 +159,25 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp) {
         }
     } else if (cmd == "transport") {
         const String mode = req["mode"] | "";
-        if (mode != "usb") {
-            fail(resp, "этот тестер поддерживает только канал usb");
+        const String ssid = req["ssid"] | "";
+        const String password = req["password"] | "";
+        if (mode == "usb") {
+            if (!store_->setTransport("usb", "", "")) {
+                fail(resp, "канал не сохранён");
+            }
             return;
         }
-        if (!store_->setTransport(mode.c_str())) {
+        if (mode != "wifi") {
+            fail(resp, "канал — usb или wifi");
+            return;
+        }
+        // Пределы WPA2: имя сети до 32 байт, пароль пустой (открытая сеть) или 8–63.
+        if (ssid.length() == 0 || ssid.length() > 32 ||
+            (password.length() != 0 && (password.length() < 8 || password.length() > 63))) {
+            fail(resp, "сеть Wi-Fi — до 32 знаков, пароль — 8–63 знака или пусто");
+            return;
+        }
+        if (!store_->setTransport("wifi", ssid.c_str(), password.c_str())) {
             fail(resp, "канал не сохранён");
         }
     } else if (cmd == "next") {
@@ -195,6 +209,7 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     resp["fw"] = TESTER_FW_VERSION;
     resp["keySet"] = store_->hasKey();
     resp["transport"] = store_->transport();
+    resp["ssid"] = store_->ssid();
     resp["queue"] = static_cast<uint32_t>(store_->queueSize());
 
     if (store_->hasReference()) {
@@ -222,70 +237,11 @@ bool OtkProtocol::cmdNext(JsonDocument &req, JsonDocument &resp) {
         return true;
     }
 
-    if (!store_->hasKey()) {
-        return fail(resp, "ключ сети не задан: отметку нечем подписать");
+    String error;
+    if (!otk::buildSignedRecord(*store_, rec, resp["record"].to<JsonObject>(), error)) {
+        resp.remove("record");
+        return fail(resp, error);
     }
-
-    // Время проверки: записанное, вычисленное по этой загрузке или неизвестное.
-    uint64_t checked_ms = rec.unixMs;
-    if (checked_ms == 0 && rec.bootId == store_->bootId()) {
-        store_->unixAtUptime(rec.uptimeMs, checked_ms);
-    }
-    String detail = rec.detail;
-    if (checked_ms == 0) {
-        if (!store_->nowUnixMs(checked_ms)) {
-            return fail(resp, "время не задано: пришлите unixMs");
-        }
-        JsonDocument items;
-        deserializeJson(items, detail);
-        JsonObject note = items.as<JsonArray>().add<JsonObject>();
-        note["name"] = "@time";
-        note["kind"] = "note";
-        note["expected"] = nullptr;
-        note["actual"] = "время проверки неизвестно";
-        detail = String();
-        serializeJson(items, detail);
-    }
-
-    const String checked = otk::formatUtc(checked_ms);
-    const String device = otk::deviceMac();
-
-    // 🔴 Каноническая форма — PrecheckSignature.Canonical на станции, байт в байт.
-    String canonical;
-    canonical.reserve(512 + detail.length());
-    canonical += kFormatTag; canonical += '\n';
-    canonical += rec.id; canonical += '\n';
-    canonical += rec.boardUid; canonical += '\n';
-    canonical += "esp32"; canonical += '\n';
-    canonical += device; canonical += '\n';
-    canonical += rec.referenceId; canonical += '\n';
-    canonical += rec.referenceHash; canonical += '\n';
-    canonical += rec.firmware; canonical += '\n';
-    canonical += rec.boardType; canonical += '\n';
-    canonical += rec.verdict; canonical += '\n';
-    canonical += checked; canonical += '\n';
-    canonical += detail;
-
-    String signature;
-    if (!otk::hmacSha256Base64(store_->key(), 32,
-                               reinterpret_cast<const uint8_t *>(canonical.c_str()), canonical.length(),
-                               signature)) {
-        return fail(resp, "подпись не вычислена");
-    }
-
-    JsonObject r = resp["record"].to<JsonObject>();
-    r["id"] = rec.id;
-    r["boardUid"] = rec.boardUid;
-    r["source"] = "esp32";
-    r["deviceId"] = device;
-    r["referenceId"] = rec.referenceId;
-    r["referenceHash"] = rec.referenceHash;
-    r["firmware"] = rec.firmware;
-    r["boardType"] = rec.boardType;
-    r["verdict"] = rec.verdict;
-    r["detail"] = detail;
-    r["checkedUtc"] = checked;
-    r["signature"] = signature;
     return true;
 }
 

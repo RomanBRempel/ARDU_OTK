@@ -191,6 +191,58 @@
                 </StackPanel>
             </Border>
 
+            <!--
+                Обмен отметками предпроверки со станциями в локальной сети.
+                Выключен по умолчанию: включает его тот, кто отвечает за сеть цеха.
+            -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="12">
+                    <TextBlock Style="{StaticResource AppSubtitleTextStyle}" Text="Обмен со станциями" />
+
+                    <ToggleSwitch
+                        x:Name="SyncToggle"
+                        Header="Обмениваться отметками предпроверки по локальной сети"
+                        OffContent="Выключен"
+                        OnContent="Включён"
+                        Toggled="OnSyncToggled" />
+
+                    <TextBlock
+                        x:Name="SyncStateText"
+                        Style="{StaticResource AppBodyTextStyle}"
+                        TextWrapping="Wrap" />
+
+                    <TextBlock
+                        x:Name="SyncPeersText"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        TextWrapping="Wrap" />
+
+                    <InfoBar
+                        x:Name="FirewallBar"
+                        IsClosable="False"
+                        IsOpen="False"
+                        Title="Брандмауэр Windows">
+                        <InfoBar.ActionButton>
+                            <Button
+                                x:Name="FirewallButton"
+                                Click="OnFirewallClick"
+                                Content="Разрешить в брандмауэре" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text="Станции находят друг друга сами и обмениваются только подписанными отметками своей сети ОТК. Без разрешения в брандмауэре станция сама забирает и отдаёт отметки соседям, но ни соседи, ни тестер по Wi‑Fi до неё не дозвонятся. Разрешение действует в частных и доменных сетях: если сеть цеха определена как общедоступная, переключите её на частную в параметрах Windows."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
             <!--  Обновления  -->
             <Border
                 Padding="20"

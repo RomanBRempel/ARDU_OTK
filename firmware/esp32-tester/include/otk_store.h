@@ -57,7 +57,9 @@ public:
     const uint8_t *key() const { return key_; }
     bool setKey(const uint8_t *key32);
     const String &transport() const { return transport_; }
-    bool setTransport(const char *mode);
+    bool setTransport(const char *mode, const char *ssid, const char *password);
+    const String &ssid() const { return ssid_; }
+    const String &wifiPassword() const { return wifi_password_; }
 
     // --- Время ---
     uint32_t bootId() const { return boot_id_; }
@@ -91,6 +93,8 @@ private:
     bool has_key_ = false;
     uint8_t key_[32] = {};
     String transport_ = "usb";
+    String ssid_;
+    String wifi_password_;
 
     uint32_t boot_id_ = 0;
     bool time_synced_ = false;

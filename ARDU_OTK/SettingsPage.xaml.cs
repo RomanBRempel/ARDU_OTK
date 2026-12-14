@@ -38,6 +38,8 @@ public sealed partial class SettingsPage : Page
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _ = LoadSyncAsync();
+
         VersionText.Text = _updates.CurrentVersion is { } version
             ? $"Версия {version}"
             : "Версия — (сборка запущена не из установленной копии)";
@@ -384,8 +386,11 @@ public sealed partial class SettingsPage : Page
         WorkstationBar.IsOpen = true;
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) =>
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
         _updates.StateChanged -= OnUpdateStateChanged;
+        UnloadSync();
+    }
 
     private void OnUpdateStateChanged(object? sender, EventArgs e)
     {
