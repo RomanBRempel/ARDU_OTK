@@ -1,0 +1,100 @@
+#pragma once
+
+#include <Arduino.h>
+#include <FS.h>
+#include <vector>
+
+// Параметр компактного эталона: имя и значение (float32 ровно как у станции).
+struct RefParam {
+    char name[17];
+    float value;
+};
+
+// Правило для имён борта вне эталона: маска и «контролируется ли».
+struct RefRule {
+    char pattern[33];
+    bool controlled;
+};
+
+// Отметка в очереди на выдачу станции. Подписывается в момент выдачи (команда next).
+struct QueuedRecord {
+    String id;
+    String boardUid;
+    String referenceId;
+    String referenceHash;
+    String firmware;
+    String boardType;
+    String verdict;
+    String detail;
+    uint32_t bootId = 0;
+    uint32_t uptimeMs = 0;
+    uint64_t unixMs = 0; // 0 — в момент проверки время не было известно
+    uint32_t seq = 0;
+};
+
+// Постоянное состояние тестера: эталон (LittleFS), ключ и канал (NVS), очередь отметок (LittleFS).
+class OtkStore {
+public:
+    bool begin();
+
+    // --- Эталон ---
+    bool hasReference() const { return has_reference_; }
+    const String &refId() const { return ref_id_; }
+    const String &refHash() const { return ref_hash_; }
+    const String &refName() const { return ref_name_; }
+    const String &refFirmware() const { return ref_firmware_; }
+    const std::vector<RefParam> &params() const { return params_; }
+    const std::vector<RefRule> &rules() const { return rules_; }
+
+    bool beginReference(const char *id, const char *hash, const char *name, const char *firmware,
+                        uint32_t params, uint32_t rules, String &error);
+    bool appendParam(const char *name, const char *bits_hex, String &error);
+    bool appendRule(const char *pattern, bool controlled, String &error);
+    bool commitReference(String &error);
+
+    // --- Ключ и канал ---
+    bool hasKey() const { return has_key_; }
+    const uint8_t *key() const { return key_; }
+    bool setKey(const uint8_t *key32);
+    const String &transport() const { return transport_; }
+    bool setTransport(const char *mode);
+
+    // --- Время ---
+    uint32_t bootId() const { return boot_id_; }
+    void syncTime(uint64_t unix_ms);
+    bool timeSynced() const { return time_synced_; }
+    /// Текущее время UTC; false — в этой загрузке время не сообщали.
+    bool nowUnixMs(uint64_t &out) const;
+    /// Время UTC для момента uptime_ms этой загрузки; false — неизвестно.
+    bool unixAtUptime(uint32_t uptime_ms, uint64_t &out) const;
+
+    // --- Очередь ---
+    bool enqueue(QueuedRecord &rec);
+    size_t queueSize();
+    bool oldest(QueuedRecord &rec);
+    bool remove(const String &id);
+
+private:
+    bool loadReference();
+    static bool readRecord(File &f, QueuedRecord &rec);
+
+    bool has_reference_ = false;
+    String ref_id_, ref_hash_, ref_name_, ref_firmware_;
+    std::vector<RefParam> params_;
+    std::vector<RefRule> rules_;
+
+    // Незавершённая загрузка эталона.
+    File upload_;
+    uint32_t upload_params_expected_ = 0, upload_rules_expected_ = 0;
+    uint32_t upload_params_ = 0, upload_rules_ = 0;
+
+    bool has_key_ = false;
+    uint8_t key_[32] = {};
+    String transport_ = "usb";
+
+    uint32_t boot_id_ = 0;
+    bool time_synced_ = false;
+    int64_t epoch_at_boot_ms_ = 0;
+
+    uint32_t next_seq_ = 1;
+};

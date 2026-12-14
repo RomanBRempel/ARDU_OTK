@@ -40,6 +40,7 @@ public sealed class AppServices
 
         Store = new SqliteCalibrationStore(Paths, Updates.CurrentVersion ?? "0.0.0-dev");
         Network = new NetworkService(Store);
+        Tester = new Tester.TesterService(Store);
 
         Updates.IsBusy = () =>
         {
@@ -66,6 +67,9 @@ public sealed class AppServices
 
     /// <summary>Сеть ОТК: пакет администратора, вход пользователя.</summary>
     public NetworkService Network { get; }
+
+    /// <summary>Тестер ESP32: настройка, отметки, прошивка.</summary>
+    public Tester.TesterService Tester { get; }
 
     /// <summary>
     /// Идёт процедура либо открыт прогон: стенд нельзя ни обновлять, ни
@@ -609,6 +613,9 @@ public sealed class AppServices
 
     /// <summary>В реестре появилась новая отметка предпроверки. Может прийти из любого потока.</summary>
     public event EventHandler? PrecheckChanged;
+
+    /// <summary>Отметки предпроверки пришли со стороны (с тестера): перечитать значок борта.</summary>
+    public void NotifyPrecheckChanged() => PrecheckChanged?.Invoke(this, EventArgs.Empty);
 
     /// <summary>
     /// Последняя таблица параметров, снятая с борта на этом запуске.

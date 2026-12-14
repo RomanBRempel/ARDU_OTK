@@ -1,0 +1,223 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using ARDU_OTK.Shared.Precheck;
+
+namespace ARDU_OTK.Services.Tester;
+
+/// <summary>Эталон, загруженный в тестер.</summary>
+public sealed record TesterReferenceInfo(string Id, string Hash, string Name, string Firmware, int Params, int Rules);
+
+/// <summary>Что тестер сообщил о себе.</summary>
+public sealed record TesterInfo(
+    int Protocol,
+    string Chip,
+    string Mac,
+    string Firmware,
+    bool KeySet,
+    string Transport,
+    int Queue,
+    TesterReferenceInfo? Reference);
+
+/// <summary>Команды протокола тестера поверх <see cref="TesterLink"/>.</summary>
+public sealed class TesterClient
+{
+    /// <summary>Версия протокола, которую понимает станция.</summary>
+    public const int ProtocolVersion = 1;
+
+    private const int ItemsPerFrame = 32;
+
+    /// <summary>Байт прошивки в одном кадре: base64 от 768 байт — 1024 знака.</summary>
+    private const int FirmwareChunk = 768;
+
+    private readonly TesterLink _link;
+
+    public TesterClient(TesterLink link) => _link = link ?? throw new ArgumentNullException(nameof(link));
+
+    public async Task<TesterInfo> HelloAsync(CancellationToken ct = default)
+    {
+        var r = await _link.RequestAsync(new JsonObject { ["cmd"] = "hello" }, ct: ct).ConfigureAwait(false);
+
+        TesterReferenceInfo? reference = r["reference"] is JsonObject o
+            ? new TesterReferenceInfo(
+                Str(o, "id"), Str(o, "hash"), Str(o, "name"), Str(o, "firmware"),
+                o["params"]?.GetValue<int>() ?? 0, o["rules"]?.GetValue<int>() ?? 0)
+            : null;
+
+        return new TesterInfo(
+            r["proto"]?.GetValue<int>() ?? 0,
+            Str(r, "chip"),
+            Str(r, "mac"),
+            Str(r, "fw"),
+            r["keySet"]?.GetValue<bool>() ?? false,
+            Str(r, "transport"),
+            r["queue"]?.GetValue<int>() ?? 0,
+            reference);
+    }
+
+    public Task SyncTimeAsync(CancellationToken ct = default) =>
+        _link.RequestAsync(new JsonObject { ["cmd"] = "time", ["unixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, ct: ct);
+
+    public Task SetKeyAsync(byte[] key, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return _link.RequestAsync(new JsonObject { ["cmd"] = "key", ["hex"] = Convert.ToHexString(key) }, ct: ct);
+    }
+
+    public Task SetTransportAsync(string mode, CancellationToken ct = default) =>
+        _link.RequestAsync(new JsonObject { ["cmd"] = "transport", ["mode"] = mode }, ct: ct);
+
+    /// <summary>Загружает компактный эталон. Действующим он становится только целиком.</summary>
+    public async Task LoadReferenceAsync(TesterReference reference, IProgress<string>? progress, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+
+        await _link.RequestAsync(
+            new JsonObject
+            {
+                ["cmd"] = "ref_begin",
+                ["id"] = reference.Id,
+                ["hash"] = reference.Hash,
+                ["name"] = reference.Name,
+                ["firmware"] = reference.Firmware,
+                ["params"] = reference.Params.Count,
+                ["rules"] = reference.Rules.Count,
+            },
+            ct: ct).ConfigureAwait(false);
+
+        for (var i = 0; i < reference.Params.Count; i += ItemsPerFrame)
+        {
+            var items = new JsonArray();
+            foreach (var p in reference.Params.Skip(i).Take(ItemsPerFrame))
+            {
+                items.Add(new JsonArray(p.Name, p.BitsHex));
+            }
+
+            await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_params", ["items"] = items }, ct: ct).ConfigureAwait(false);
+            progress?.Report(string.Create(
+                CultureInfo.CurrentCulture,
+                $"эталон: {Math.Min(i + ItemsPerFrame, reference.Params.Count)} из {reference.Params.Count} параметров"));
+        }
+
+        for (var i = 0; i < reference.Rules.Count; i += ItemsPerFrame)
+        {
+            var items = new JsonArray();
+            foreach (var rule in reference.Rules.Skip(i).Take(ItemsPerFrame))
+            {
+                items.Add(new JsonArray(rule.Pattern, rule.Controlled ? 1 : 0));
+            }
+
+            await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_rules", ["items"] = items }, ct: ct).ConfigureAwait(false);
+        }
+
+        await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_end" }, TimeSpan.FromSeconds(10), ct: ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Самая старая неподтверждённая отметка; <c>null</c> — очередь пуста.</summary>
+    public async Task<PrecheckRecord?> NextAsync(CancellationToken ct = default)
+    {
+        var r = await _link.RequestAsync(
+            new JsonObject { ["cmd"] = "next", ["unixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+            ct: ct).ConfigureAwait(false);
+
+        return r["record"] is JsonObject o ? ParseRecord(o) : null;
+    }
+
+    public Task AckAsync(Guid id, CancellationToken ct = default) =>
+        _link.RequestAsync(new JsonObject { ["cmd"] = "ack", ["id"] = id.ToString("D", CultureInfo.InvariantCulture) }, ct: ct);
+
+    /// <summary>
+    /// Пишет новую прошивку в свободный раздел тестера. Тестер проверяет MD5 и
+    /// перезагружается в неё сам; прежняя остаётся загрузочной при любом сбое.
+    /// </summary>
+    public async Task UpdateFirmwareAsync(byte[] image, IProgress<string>? progress, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+
+        var md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(image)).ToLowerInvariant();
+        await _link.RequestAsync(
+            new JsonObject { ["cmd"] = "fw_begin", ["size"] = image.Length, ["md5"] = md5 },
+            TimeSpan.FromSeconds(15),
+            ct: ct).ConfigureAwait(false);
+
+        try
+        {
+            for (var offset = 0; offset < image.Length; offset += FirmwareChunk)
+            {
+                var length = Math.Min(FirmwareChunk, image.Length - offset);
+                await _link.RequestAsync(
+                    new JsonObject
+                    {
+                        ["cmd"] = "fw_data",
+                        ["offset"] = offset,
+                        ["data"] = Convert.ToBase64String(image, offset, length),
+                    },
+                    TimeSpan.FromSeconds(5),
+                    attempts: 4,
+                    ct).ConfigureAwait(false);
+
+                if (offset % (FirmwareChunk * 32) == 0)
+                {
+                    progress?.Report(string.Create(
+                        CultureInfo.CurrentCulture,
+                        $"прошивка: {offset * 100L / image.Length}%"));
+                }
+            }
+
+            progress?.Report("прошивка: проверка образа…");
+            await _link.RequestAsync(new JsonObject { ["cmd"] = "fw_end" }, TimeSpan.FromSeconds(30), attempts: 1, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Брошенная запись в свободный раздел безвредна, но тестеру стоит
+            // знать, что её не продолжат. Ответ здесь не важен.
+            try
+            {
+                await _link.RequestAsync(new JsonObject { ["cmd"] = "fw_abort" }, attempts: 1, ct: CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TesterException)
+            {
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>Отметка из ответа <c>next</c>.</summary>
+    /// <exception cref="TesterException">Поля не разбираются.</exception>
+    public static PrecheckRecord ParseRecord(JsonObject o)
+    {
+        ArgumentNullException.ThrowIfNull(o);
+        try
+        {
+            return new PrecheckRecord(
+                Guid.Parse(Str(o, "id")),
+                Str(o, "boardUid").Trim().ToUpperInvariant(),
+                Str(o, "source"),
+                Str(o, "deviceId"),
+                Str(o, "referenceId"),
+                Str(o, "referenceHash"),
+                Str(o, "firmware"),
+                Str(o, "boardType"),
+                Str(o, "verdict"),
+                Str(o, "detail"),
+                DateTimeOffset.ParseExact(
+                    Str(o, "checkedUtc"),
+                    PrecheckSignature.TimestampFormat,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal),
+                Str(o, "signature"));
+        }
+        catch (FormatException ex)
+        {
+            throw new TesterException("Тестер прислал отметку, которую не удалось разобрать: " + ex.Message, ex);
+        }
+    }
+
+    private static string Str(JsonObject o, string name) =>
+        o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : string.Empty;
+}

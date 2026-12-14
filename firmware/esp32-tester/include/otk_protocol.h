@@ -1,0 +1,44 @@
+#pragma once
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+
+#include "otk_store.h"
+#include "precheck.h"
+
+// Протокол станции ОТК по Serial (UART0): кадры "@OTK <json>*<crc>\n".
+// Описание — docs/esp32-tester-protocol.md в репозитории ARDU_OTK.
+class OtkProtocol {
+public:
+    static constexpr int kVersion = 1;
+
+    void begin(OtkStore &store, Precheck &precheck);
+    void update();
+
+    /// Идёт обновление прошивки: предпроверку не запускать.
+    bool updating() const { return fw_active_; }
+
+private:
+    void handleLine(const char *line, size_t len);
+    void dispatch(JsonDocument &req, JsonDocument &resp);
+    void send(JsonDocument &resp);
+
+    void cmdHello(JsonDocument &resp);
+    bool cmdNext(JsonDocument &req, JsonDocument &resp);
+    bool cmdFwBegin(JsonDocument &req, JsonDocument &resp);
+    bool cmdFwData(JsonDocument &req, JsonDocument &resp);
+    bool cmdFwEnd(JsonDocument &resp);
+
+    OtkStore *store_ = nullptr;
+    Precheck *precheck_ = nullptr;
+
+    static constexpr size_t kLineMax = 4096;
+    char line_[kLineMax];
+    size_t line_len_ = 0;
+    bool line_overflow_ = false;
+
+    bool fw_active_ = false;
+    uint32_t fw_size_ = 0;
+    uint32_t fw_written_ = 0;
+    uint32_t restart_at_ms_ = 0;
+};

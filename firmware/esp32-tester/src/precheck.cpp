@@ -1,0 +1,397 @@
+#include "precheck.h"
+
+#include <ArduinoJson.h>
+#include <algorithm>
+#include <math.h>
+#include <string.h>
+
+#include "config.h"
+#include "otk_util.h"
+
+namespace {
+constexpr size_t kMaxDetail = 30;               // TesterReference.MaxDetail
+constexpr float kRelativeEpsilon = 1e-6f;       // ReferenceParamFile.DefaultRelativeEpsilon
+constexpr float kAbsoluteFloor = 1e-9f;         // ReferenceParamFile.DefaultAbsoluteFloor
+constexpr uint8_t kMissingPerRound = 20;
+
+String formatValue(float v) {
+    char text[24];
+    snprintf(text, sizeof(text), "%.9g", static_cast<double>(v));
+    return String(text);
+}
+
+const char *productName(uint8_t type) {
+    // 🔴 Таблица — копия SerialVehicleLink.HandleAutopilotVersion: строка прошивки
+    // сверяется с эталоном посимвольно.
+    switch (type) {
+        case 1: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 28:
+            return "ArduPlane";
+        case 2: case 3: case 4: case 13: case 14: case 15: case 29:
+            return "ArduCopter";
+        case 10: case 11:
+            return "ArduRover";
+        case 12:
+            return "ArduSub";
+        default:
+            return "ArduPilot";
+    }
+}
+} // namespace
+
+void Precheck::begin(OtkStore &store, ArduPilotChecker &checker, UsbCdcHost &usb) {
+    store_ = &store;
+    checker_ = &checker;
+    usb_ = &usb;
+    checker.setMessageSink(&Precheck::onMessageThunk, this);
+    reset();
+}
+
+void Precheck::reset() {
+    view_ = PrecheckView{};
+    board_.clear();
+    board_.shrink_to_fit();
+    received_at_last_round_ = 0;
+    idle_rounds_ = 0;
+    list_requests_ = 0;
+}
+
+void Precheck::fail(const char *message) {
+    view_.phase = PrecheckPhase::ERROR;
+    strncpy(view_.message, message, sizeof(view_.message) - 1);
+    view_.message[sizeof(view_.message) - 1] = '\0';
+    board_.clear();
+    board_.shrink_to_fit();
+    Serial.printf("[PRECHECK] error: %s\n", message);
+}
+
+void Precheck::update() {
+    const FcCheckResult &res = checker_->result();
+    const uint32_t now = millis();
+
+    // Новое подключение — новая плата: прежний вердикт к ней не относится.
+    if (checker_->sessionId() != session_) {
+        session_ = checker_->sessionId();
+        reset();
+    }
+
+    switch (view_.phase) {
+        case PrecheckPhase::IDLE:
+            if (res.status == CheckStatus::ARDUPILOT_OK) {
+                if (!store_->hasReference()) {
+                    view_.phase = PrecheckPhase::NO_REFERENCE;
+                    return;
+                }
+                view_.phase = PrecheckPhase::WAIT_VERSION;
+                phase_started_ms_ = now;
+            }
+            return;
+
+        case PrecheckPhase::WAIT_VERSION:
+            if (res.status != CheckStatus::ARDUPILOT_OK) {
+                fail("FC link lost");
+                return;
+            }
+            if (res.has_version) {
+                if (res.board_uid[0] == '\0') {
+                    fail("FC sent no UID");
+                    return;
+                }
+                view_.phase = PrecheckPhase::READING;
+                phase_started_ms_ = now;
+                last_rx_ms_ = now;
+                requestList();
+            } else if (now - phase_started_ms_ >= PRECHECK_VERSION_WAIT_MS) {
+                fail("no AUTOPILOT_VERSION");
+            }
+            return;
+
+        case PrecheckPhase::READING:
+            if (res.status != CheckStatus::ARDUPILOT_OK) {
+                fail("FC link lost");
+                return;
+            }
+            if (now - phase_started_ms_ >= PRECHECK_READ_TIMEOUT_MS) {
+                fail("params incomplete");
+                return;
+            }
+            if (view_.total > 0 && view_.received >= view_.total) {
+                evaluate();
+                return;
+            }
+            if (now - last_rx_ms_ >= PRECHECK_PARAM_STALL_MS) {
+                last_rx_ms_ = now;
+                if (view_.total == 0) {
+                    if (list_requests_ >= 3) {
+                        fail("FC sends no params");
+                    } else {
+                        requestList();
+                    }
+                    return;
+                }
+
+                idle_rounds_ = view_.received == received_at_last_round_ ? idle_rounds_ + 1 : 0;
+                received_at_last_round_ = view_.received;
+                if (idle_rounds_ >= PRECHECK_MAX_IDLE_ROUNDS) {
+                    fail("params incomplete");
+                    return;
+                }
+                requestMissing();
+            }
+            return;
+
+        default:
+            return;
+    }
+}
+
+void Precheck::onMessageThunk(const mavlink_message_t &msg, void *ctx) {
+    static_cast<Precheck *>(ctx)->onMessage(msg);
+}
+
+void Precheck::onMessage(const mavlink_message_t &msg) {
+    if (view_.phase != PrecheckPhase::READING || msg.msgid != MAVLINK_MSG_ID_PARAM_VALUE) {
+        return;
+    }
+
+    mavlink_param_value_t pv;
+    mavlink_msg_param_value_decode(&msg, &pv);
+
+    if (view_.total == 0) {
+        if (pv.param_count == 0 || pv.param_count > PRECHECK_MAX_PARAMS) {
+            fail("too many params");
+            return;
+        }
+        view_.total = pv.param_count;
+        board_.assign(view_.total, BoardParam{});
+    }
+
+    if (pv.param_index >= board_.size() || board_[pv.param_index].got) {
+        return;
+    }
+
+    BoardParam &p = board_[pv.param_index];
+    memcpy(p.name, pv.param_id, 16);
+    p.name[16] = '\0';
+    p.value = pv.param_value;
+    p.type = pv.param_type;
+    p.got = true;
+    view_.received++;
+    last_rx_ms_ = millis();
+}
+
+void Precheck::requestList() {
+    const FcCheckResult &res = checker_->result();
+    mavlink_message_t msg;
+    mavlink_msg_param_request_list_pack(TESTER_MAVLINK_SYSID, TESTER_MAVLINK_COMPID, &msg,
+                                        res.sysid, res.compid);
+    checker_->send(*usb_, msg);
+    list_requests_++;
+    Serial.printf("[PRECHECK] PARAM_REQUEST_LIST (#%u)\n", list_requests_);
+}
+
+void Precheck::requestMissing() {
+    const FcCheckResult &res = checker_->result();
+    uint8_t sent = 0;
+    for (uint16_t i = 0; i < board_.size() && sent < kMissingPerRound; ++i) {
+        if (board_[i].got) {
+            continue;
+        }
+        mavlink_message_t msg;
+        char empty[16] = {};
+        mavlink_msg_param_request_read_pack(TESTER_MAVLINK_SYSID, TESTER_MAVLINK_COMPID, &msg,
+                                            res.sysid, res.compid, empty, static_cast<int16_t>(i));
+        checker_->send(*usb_, msg);
+        sent++;
+    }
+    Serial.printf("[PRECHECK] %u/%u received, re-requested %u\n", view_.received, view_.total, sent);
+}
+
+String Precheck::firmwareString(const FcCheckResult &res) {
+    if (res.flight_sw_version == 0) {
+        return String();
+    }
+
+    String text = productName(res.mav_type);
+    text += " V";
+    text += String((res.flight_sw_version >> 24) & 0xFF);
+    text += ".";
+    text += String((res.flight_sw_version >> 16) & 0xFF);
+    text += ".";
+    text += String((res.flight_sw_version >> 8) & 0xFF);
+
+    // Хеш — байты до первого нуля, с обрезкой пробелов по краям (string.Trim на станции).
+    String hash = String(res.fw_custom_raw);
+    hash.trim();
+    if (hash.length() > 0) {
+        text += " (";
+        text += hash;
+        text += ")";
+    }
+    return text;
+}
+
+bool Precheck::globMatch(const char *pattern, const char *name) {
+    auto upper = [](char c) { return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c; };
+
+    const char *p = pattern;
+    const char *n = name;
+    const char *star = nullptr;
+    const char *mark = nullptr;
+
+    while (*n) {
+        if (*p && (*p == '?' || upper(*p) == upper(*n))) {
+            p++;
+            n++;
+        } else if (*p == '*') {
+            star = p++;
+            mark = n;
+        } else if (star) {
+            p = star + 1;
+            n = ++mark;
+        } else {
+            return false;
+        }
+    }
+
+    while (*p == '*') {
+        p++;
+    }
+    return *p == '\0';
+}
+
+bool Precheck::valuesEqual(float reference, float actual, uint8_t type) {
+    if (reference == 0.0f) reference = 0.0f; // -0 → 0
+    if (actual == 0.0f) actual = 0.0f;
+
+    // Целые знаковые типы — точно, после округления к ближайшему чётному
+    // (MathF.Round на станции). Беззнаковые станция сравнивает как вещественные.
+    if (type == MAV_PARAM_TYPE_INT8 || type == MAV_PARAM_TYPE_INT16 || type == MAV_PARAM_TYPE_INT32) {
+        if (isnan(reference) || isnan(actual) || isinf(reference) || isinf(actual)) {
+            return false;
+        }
+        return static_cast<int>(nearbyintf(reference)) == static_cast<int>(nearbyintf(actual));
+    }
+
+    if (reference == actual) {
+        return true;
+    }
+    if (isnan(reference) || isnan(actual) || isinf(reference) || isinf(actual)) {
+        return false;
+    }
+
+    float tolerance = fmaxf(kRelativeEpsilon * fmaxf(fabsf(reference), fabsf(actual)), kAbsoluteFloor);
+    return fabsf(reference - actual) <= tolerance;
+}
+
+bool Precheck::isControlled(const char *name) const {
+    for (const RefRule &rule : store_->rules()) {
+        if (globMatch(rule.pattern, name)) {
+            return rule.controlled;
+        }
+    }
+    return true;
+}
+
+void Precheck::evaluate() {
+    const FcCheckResult &res = checker_->result();
+    const std::vector<RefParam> &ref = store_->params();
+
+    // Индекс борта по имени, побайтовый порядок — как OrderBy(Ordinal) на станции.
+    std::vector<const BoardParam *> sorted;
+    sorted.reserve(board_.size());
+    for (const BoardParam &p : board_) {
+        sorted.push_back(&p);
+    }
+    std::sort(sorted.begin(), sorted.end(),
+              [](const BoardParam *a, const BoardParam *b) { return strcmp(a->name, b->name) < 0; });
+
+    auto findBoard = [&](const char *name) -> const BoardParam * {
+        auto it = std::lower_bound(sorted.begin(), sorted.end(), name,
+                                   [](const BoardParam *p, const char *n) { return strcmp(p->name, n) < 0; });
+        return (it != sorted.end() && strcmp((*it)->name, name) == 0) ? *it : nullptr;
+    };
+    auto inReference = [&](const char *name) {
+        auto it = std::lower_bound(ref.begin(), ref.end(), name,
+                                   [](const RefParam &p, const char *n) { return strcmp(p.name, n) < 0; });
+        return it != ref.end() && strcmp(it->name, name) == 0;
+    };
+
+    JsonDocument detail;
+    JsonArray items = detail.to<JsonArray>();
+    size_t total = 0;
+
+    auto add = [&](const char *name, const char *kind, const String *expected, const String *actual) {
+        total++;
+        if (items.size() >= kMaxDetail) {
+            return;
+        }
+        JsonObject o = items.add<JsonObject>();
+        o["name"] = name;
+        o["kind"] = kind;
+        if (expected) o["expected"] = *expected; else o["expected"] = nullptr;
+        if (actual) o["actual"] = *actual; else o["actual"] = nullptr;
+    };
+
+    // 1. Прошивка.
+    const String firmware = firmwareString(res);
+    if (store_->refFirmware().length() > 0 && firmware != store_->refFirmware()) {
+        const String &expected = store_->refFirmware();
+        add("@firmware", "firmware", &expected, firmware.length() ? &firmware : nullptr);
+    }
+
+    // 2. Параметры эталона.
+    for (const RefParam &p : ref) {
+        const String expected = formatValue(p.value);
+        const BoardParam *b = findBoard(p.name);
+        if (b == nullptr) {
+            add(p.name, "missing", &expected, nullptr);
+        } else if (!valuesEqual(p.value, b->value, b->type)) {
+            const String actual = formatValue(b->value);
+            add(p.name, "differs", &expected, &actual);
+        }
+    }
+
+    // 3. Имена борта вне эталона, которые правила объявляют контролируемыми.
+    for (const BoardParam *b : sorted) {
+        if (!inReference(b->name) && isControlled(b->name)) {
+            const String actual = formatValue(b->value);
+            add(b->name, "extra", nullptr, &actual);
+        }
+    }
+
+    if (total > items.size()) {
+        JsonObject o = items.add<JsonObject>();
+        o["name"] = "@more";
+        o["kind"] = "note";
+        o["expected"] = nullptr;
+        o["actual"] = String(total - (items.size() - 1));
+    }
+
+    QueuedRecord rec;
+    rec.id = otk::uuid4();
+    rec.boardUid = res.board_uid;
+    rec.referenceId = store_->refId();
+    rec.referenceHash = store_->refHash();
+    rec.firmware = firmware;
+    char board_type[12];
+    snprintf(board_type, sizeof(board_type), "0x%08lX", static_cast<unsigned long>(res.board_version));
+    rec.boardType = board_type;
+    rec.verdict = total == 0 ? "pass" : "fail";
+    serializeJson(detail, rec.detail);
+    rec.bootId = store_->bootId();
+    rec.uptimeMs = millis();
+    uint64_t unix_ms = 0;
+    rec.unixMs = store_->nowUnixMs(unix_ms) ? unix_ms : 0;
+
+    view_.mismatches = static_cast<uint16_t>(total > 0xFFFF ? 0xFFFF : total);
+    view_.phase = total == 0 ? PrecheckPhase::PASS : PrecheckPhase::FAIL;
+    board_.clear();
+    board_.shrink_to_fit();
+
+    if (!store_->enqueue(rec)) {
+        strncpy(view_.message, "record not saved", sizeof(view_.message) - 1);
+    }
+
+    Serial.printf("[PRECHECK] %s: UID %s, mismatches %u, record %s\n",
+                  rec.verdict.c_str(), rec.boardUid.c_str(), static_cast<unsigned>(total), rec.id.c_str());
+}

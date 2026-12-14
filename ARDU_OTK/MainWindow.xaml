@@ -97,6 +97,20 @@
                 </NavigationViewItem>
 
                 <!--
+                    Тестер ESP32 подключают к станции ненадолго: загрузить
+                    эталон, забрать отметки, обновить прошивку. Отдельный
+                    раздел, чтобы не загромождать рабочий экран стенда.
+                -->
+                <NavigationViewItem
+                    x:Name="TesterItem"
+                    Content="Тестер"
+                    Tag="tester">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE957;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+
+                <!--
                     Администрирование сети — только администратору. Пункт
                     скрыт для остальных ради порядка в меню; запрет же
                     проверяется в самих действиях (NetworkService).

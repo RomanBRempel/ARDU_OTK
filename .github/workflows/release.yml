@@ -45,6 +45,31 @@ jobs:
           -p:Version=${{ steps.version.outputs.value }}
           -o publish
 
+      # Прошивка тестера ESP32 собирается в том же выпуске и кладётся в
+      # пакет: станция обновляет ею тестер, и обе стороны протокола всегда
+      # одной версии. Версия прошивки — версия выпуска.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Установить PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Сборка прошивки тестера
+        shell: pwsh
+        working-directory: firmware/esp32-tester
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DTESTER_FW_VERSION=\"${{ steps.version.outputs.value }}\"
+        run: pio run -e esp32s3
+
+      - name: Положить прошивку тестера в пакет
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Force publish/Tester
+          Copy-Item firmware/esp32-tester/.pio/build/esp32s3/firmware.bin (Join-Path $dir esp32-tester.bin)
+          @{ version = '${{ steps.version.outputs.value }}'; chip = 'ESP32-S3' } |
+            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dir esp32-tester.json)
+
       # Дельты считаются относительно предыдущих релизов, поэтому их надо
       # положить рядом. На самом первом релизе скачивать нечего — шаг
       # ожидаемо падает и не должен ронять сборку.

@@ -134,18 +134,30 @@ public sealed partial class MainPage
             sb.AppendLine().Append("Без подписи сети: отметка местная.");
         }
 
-        var mismatches = StationPrecheck.ReadDetail(record);
+        // Пометки тестера (kind "note") — не расхождения: «@more» несёт число
+        // не поместившихся в отметку, «@time» — что время проверки неизвестно.
+        var all = StationPrecheck.ReadDetail(record);
+        var mismatches = all.Where(m => m.Kind != "note").ToList();
+        var notes = all.Where(m => m.Kind == "note").ToList();
+        var beyond = notes.Where(n => n.Name == "@more")
+            .Sum(n => int.TryParse(n.Actual, NumberStyles.Integer, CultureInfo.InvariantCulture, out var k) ? k : 0);
+
+        foreach (var note in notes.Where(n => n.Name != "@more"))
+        {
+            sb.AppendLine().Append(note.Actual);
+        }
+
         if (mismatches.Count > 0)
         {
-            sb.AppendLine().AppendLine().Append("Расхождения (").Append(mismatches.Count).Append("):");
+            sb.AppendLine().AppendLine().Append("Расхождения (").Append(mismatches.Count + beyond).Append("):");
             foreach (var m in mismatches.Take(12))
             {
                 sb.AppendLine().Append("• ").Append(DescribeMismatch(m));
             }
 
-            if (mismatches.Count > 12)
+            if (mismatches.Count + beyond > 12)
             {
-                sb.AppendLine().Append("… и ещё ").Append(mismatches.Count - 12);
+                sb.AppendLine().Append("… и ещё ").Append(mismatches.Count + beyond - 12);
             }
         }
 

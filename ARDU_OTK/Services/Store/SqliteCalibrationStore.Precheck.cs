@@ -108,7 +108,16 @@ public sealed partial class SqliteCalibrationStore
     /// становится её источником и присваивает следующий номер.
     /// </summary>
     /// <returns>Запись с назначенными <see cref="PrecheckRecord.OriginNode"/>, номером и временем приёма.</returns>
-    public async Task<PrecheckRecord> AddLocalPrecheckAsync(PrecheckRecord record, CancellationToken ct = default)
+    public async Task<PrecheckRecord> AddLocalPrecheckAsync(PrecheckRecord record, CancellationToken ct = default) =>
+        (await AddPrecheckAsync(record, ct).ConfigureAwait(false)).Record;
+
+    /// <summary>
+    /// Принимает отметку, пришедшую с тестера. Отметка с уже известным ключом не
+    /// добавляется второй раз: тестер выдаёт её повторно, если подтверждение
+    /// прошлой выдачи не дошло.
+    /// </summary>
+    /// <returns>Запись в реестре и признак того, что она добавлена сейчас.</returns>
+    public async Task<(PrecheckRecord Record, bool Added)> AddPrecheckAsync(PrecheckRecord record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         ThrowIfDisposed();
@@ -122,6 +131,18 @@ public sealed partial class SqliteCalibrationStore
             var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
             await using (transaction.ConfigureAwait(false))
             {
+                await using (var existing = connection.CreateCommand())
+                {
+                    existing.Transaction = transaction;
+                    existing.CommandText = $"SELECT {PrecheckColumns} FROM Precheck WHERE Id = $id;";
+                    AddParameter(existing, "$id", record.Id.ToString("D", CultureInfo.InvariantCulture));
+                    await using var reader = await existing.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    if (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        return (ReadPrecheck(reader), false);
+                    }
+                }
+
                 var last = await ScalarAsync(
                     connection,
                     transaction,
@@ -141,7 +162,7 @@ public sealed partial class SqliteCalibrationStore
 
                 await InsertPrecheckAsync(connection, transaction, stored, ct).ConfigureAwait(false);
                 await CommitAsync(transaction, ct).ConfigureAwait(false);
-                return stored;
+                return (stored, true);
             }
         }
         finally

@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="ARDU_OTK.TesterPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid Padding="24" RowSpacing="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Style="{StaticResource AppTitleTextStyle}" Text="Тестер ESP32" />
+
+        <InfoBar
+            x:Name="PageBar"
+            Grid.Row="1"
+            IsClosable="True"
+            IsOpen="False" />
+
+        <!--
+            Порт тестера выбирается явно: на станции тот же список COM-портов,
+            что и для полётника, и угадывать, какой из них тестер, значило бы
+            однажды открыть порт полётника посреди приёмки.
+        -->
+        <Grid Grid.Row="2" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <ComboBox
+                x:Name="PortBox"
+                MinWidth="280"
+                DisplayMemberPath="Caption"
+                PlaceholderText="порт тестера" />
+
+            <Button
+                Grid.Column="1"
+                Click="OnRefreshPortsClick"
+                Content="Обновить список" />
+
+            <Button
+                x:Name="InspectButton"
+                Grid.Column="2"
+                Click="OnInspectClick"
+                Content="Опросить" />
+        </Grid>
+
+        <!--  Состояние тестера после опроса.  -->
+        <Border
+            Grid.Row="3"
+            Padding="16"
+            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="8">
+            <StackPanel Spacing="6">
+                <TextBlock
+                    x:Name="InfoText"
+                    Style="{StaticResource AppBodyTextStyle}"
+                    Text="Тестер не опрошен."
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    x:Name="ReferenceText"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    x:Name="FirmwareText"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="4" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <ComboBox
+                x:Name="ReferenceBox"
+                MinWidth="280"
+                DisplayMemberPath="Name"
+                PlaceholderText="эталон для тестера" />
+
+            <Button
+                x:Name="ConfigureButton"
+                Grid.Column="1"
+                Click="OnConfigureClick"
+                Content="Загрузить эталон"
+                Style="{StaticResource AccentButtonStyle}" />
+
+            <Button
+                x:Name="CollectButton"
+                Grid.Column="2"
+                Click="OnCollectClick"
+                Content="Забрать отметки" />
+
+            <Button
+                x:Name="FirmwareButton"
+                Grid.Column="3"
+                Click="OnFirmwareClick"
+                Content="Обновить прошивку" />
+
+            <TextBlock
+                x:Name="ProgressText"
+                Grid.Column="4"
+                VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                Style="{StaticResource AppCaptionTextStyle}"
+                TextTrimming="CharacterEllipsis" />
+        </Grid>
+
+        <!--  Журнал тестера: строки, которые он пишет в тот же порт.  -->
+        <TextBox
+            x:Name="LogBox"
+            Grid.Row="5"
+            AcceptsReturn="True"
+            FontFamily="Consolas"
+            IsReadOnly="True"
+            ScrollViewer.VerticalScrollBarVisibility="Auto"
+            TextWrapping="NoWrap" />
+    </Grid>
+</Page>

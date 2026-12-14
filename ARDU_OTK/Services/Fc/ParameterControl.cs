@@ -574,6 +574,15 @@ public sealed class ParameterRoleMap
     public IReadOnlyList<ParameterRoleOverride> Overrides =>
         _overrides.Values.OrderBy(static o => o.Name, StringComparer.Ordinal).ToArray();
 
+    /// <summary>
+    /// Правила умолчания этой карты в порядке разбора: побеждает первое подошедшее.
+    /// </summary>
+    /// <remarks>
+    /// Открыты затем, чтобы станция могла передать тестеру ESP32 ту же
+    /// классификацию, а не вторую таблицу «что проверять» (см. <c>TesterReference</c>).
+    /// </remarks>
+    public IReadOnlyList<ParameterRoleRule> Rules => _rules;
+
     /// <summary>Есть ли хоть одно отступление от технологической карты.</summary>
     public bool HasOverrides => _overrides.Count > 0;
 

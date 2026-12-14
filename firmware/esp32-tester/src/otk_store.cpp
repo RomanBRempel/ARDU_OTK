@@ -1,0 +1,329 @@
+#include "otk_store.h"
+
+#include <ArduinoJson.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <algorithm>
+#include <string.h>
+
+#include "otk_util.h"
+
+namespace {
+constexpr const char *kRefFile = "/ref.txt";
+constexpr const char *kRefTmp = "/ref.tmp";
+constexpr const char *kQueueDir = "/q";
+constexpr const char *kNvs = "otk";
+
+// Поля заголовка эталона пишутся через табуляцию: знак табуляции и перевод
+// строки в них недопустимы, иначе файл перестанет разбираться.
+bool cleanField(const char *s) {
+    return s != nullptr && strchr(s, '\t') == nullptr && strchr(s, '\n') == nullptr && strchr(s, '\r') == nullptr;
+}
+
+String nextField(String &line) {
+    int tab = line.indexOf('\t');
+    String field = tab < 0 ? line : line.substring(0, tab);
+    line = tab < 0 ? String() : line.substring(tab + 1);
+    return field;
+}
+} // namespace
+
+bool OtkStore::begin() {
+    if (!LittleFS.begin(true)) {
+        Serial.println("[STORE] LittleFS mount failed");
+        return false;
+    }
+    if (!LittleFS.exists(kQueueDir)) {
+        LittleFS.mkdir(kQueueDir);
+    }
+
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    boot_id_ = prefs.getUInt("boot", 0) + 1;
+    prefs.putUInt("boot", boot_id_);
+    next_seq_ = prefs.getUInt("qseq", 1);
+    has_key_ = prefs.getBytes("key", key_, sizeof(key_)) == sizeof(key_);
+    transport_ = prefs.getString("transport", "usb");
+    prefs.end();
+
+    loadReference();
+
+    Serial.printf("[STORE] boot=%lu reference=%s key=%s queue=%u\n",
+                  static_cast<unsigned long>(boot_id_),
+                  has_reference_ ? ref_name_.c_str() : "(none)",
+                  has_key_ ? "set" : "none",
+                  static_cast<unsigned>(queueSize()));
+    return true;
+}
+
+// --- Эталон ----------------------------------------------------------------
+
+bool OtkStore::loadReference() {
+    has_reference_ = false;
+    params_.clear();
+    rules_.clear();
+
+    File f = LittleFS.open(kRefFile, "r");
+    if (!f) {
+        return false;
+    }
+
+    while (f.available()) {
+        String line = f.readStringUntil('\n');
+        if (line.length() < 2) {
+            continue;
+        }
+
+        char kind = line[0];
+        line = line.substring(2);
+        if (kind == 'H') {
+            ref_id_ = nextField(line);
+            ref_hash_ = nextField(line);
+            ref_firmware_ = nextField(line);
+            ref_name_ = nextField(line);
+        } else if (kind == 'P') {
+            String name = nextField(line);
+            String bits = nextField(line);
+            RefParam p{};
+            strncpy(p.name, name.c_str(), sizeof(p.name) - 1);
+            if (!otk::hexToFloatBits(bits.c_str(), p.value)) {
+                continue;
+            }
+            params_.push_back(p);
+        } else if (kind == 'R') {
+            String pattern = nextField(line);
+            String controlled = nextField(line);
+            RefRule r{};
+            strncpy(r.pattern, pattern.c_str(), sizeof(r.pattern) - 1);
+            r.controlled = controlled == "1";
+            rules_.push_back(r);
+        }
+    }
+    f.close();
+
+    // Поиск по имени двоичный: порядок обязан быть побайтовым, как у станции (Ordinal).
+    std::sort(params_.begin(), params_.end(),
+              [](const RefParam &a, const RefParam &b) { return strcmp(a.name, b.name) < 0; });
+
+    has_reference_ = ref_id_.length() > 0;
+    return has_reference_;
+}
+
+bool OtkStore::beginReference(const char *id, const char *hash, const char *name, const char *firmware,
+                              uint32_t params, uint32_t rules, String &error) {
+    if (!cleanField(id) || !cleanField(hash) || !cleanField(name) || !cleanField(firmware) || strlen(id) == 0) {
+        error = "недопустимые поля заголовка эталона";
+        return false;
+    }
+
+    if (upload_) {
+        upload_.close();
+    }
+
+    upload_ = LittleFS.open(kRefTmp, "w");
+    if (!upload_) {
+        error = "не удалось открыть файл эталона";
+        return false;
+    }
+
+    upload_.printf("H\t%s\t%s\t%s\t%s\n", id, hash, firmware, name);
+    upload_params_expected_ = params;
+    upload_rules_expected_ = rules;
+    upload_params_ = 0;
+    upload_rules_ = 0;
+    return true;
+}
+
+bool OtkStore::appendParam(const char *name, const char *bits_hex, String &error) {
+    float probe;
+    if (!upload_) {
+        error = "загрузка эталона не начата";
+        return false;
+    }
+    if (!cleanField(name) || strlen(name) == 0 || strlen(name) > 16 || !otk::hexToFloatBits(bits_hex, probe)) {
+        error = String("неверный параметр ") + (name ? name : "");
+        return false;
+    }
+
+    upload_.printf("P\t%s\t%s\n", name, bits_hex);
+    upload_params_++;
+    return true;
+}
+
+bool OtkStore::appendRule(const char *pattern, bool controlled, String &error) {
+    if (!upload_) {
+        error = "загрузка эталона не начата";
+        return false;
+    }
+    if (!cleanField(pattern) || strlen(pattern) == 0 || strlen(pattern) > 32) {
+        error = String("неверная маска ") + (pattern ? pattern : "");
+        return false;
+    }
+
+    upload_.printf("R\t%s\t%d\n", pattern, controlled ? 1 : 0);
+    upload_rules_++;
+    return true;
+}
+
+bool OtkStore::commitReference(String &error) {
+    if (!upload_) {
+        error = "загрузка эталона не начата";
+        return false;
+    }
+    upload_.close();
+
+    if (upload_params_ != upload_params_expected_ || upload_rules_ != upload_rules_expected_) {
+        LittleFS.remove(kRefTmp);
+        error = "эталон пришёл не полностью";
+        return false;
+    }
+
+    // 🔴 Прежний эталон заменяется только целым новым: оборванная загрузка его не портит.
+    LittleFS.remove(kRefFile);
+    if (!LittleFS.rename(kRefTmp, kRefFile)) {
+        error = "не удалось сохранить эталон";
+        return false;
+    }
+
+    if (!loadReference()) {
+        error = "сохранённый эталон не читается";
+        return false;
+    }
+
+    Serial.printf("[STORE] reference '%s' loaded: %u params, %u rules\n",
+                  ref_name_.c_str(), static_cast<unsigned>(params_.size()), static_cast<unsigned>(rules_.size()));
+    return true;
+}
+
+// --- Ключ и канал ----------------------------------------------------------
+
+bool OtkStore::setKey(const uint8_t *key32) {
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    bool ok = prefs.putBytes("key", key32, 32) == 32;
+    prefs.end();
+    if (ok) {
+        memcpy(key_, key32, sizeof(key_));
+        has_key_ = true;
+    }
+    return ok;
+}
+
+bool OtkStore::setTransport(const char *mode) {
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    bool ok = prefs.putString("transport", mode) > 0;
+    prefs.end();
+    if (ok) {
+        transport_ = mode;
+    }
+    return ok;
+}
+
+// --- Время -----------------------------------------------------------------
+
+void OtkStore::syncTime(uint64_t unix_ms) {
+    epoch_at_boot_ms_ = static_cast<int64_t>(unix_ms) - static_cast<int64_t>(millis());
+    time_synced_ = true;
+}
+
+bool OtkStore::nowUnixMs(uint64_t &out) const {
+    return unixAtUptime(millis(), out);
+}
+
+bool OtkStore::unixAtUptime(uint32_t uptime_ms, uint64_t &out) const {
+    if (!time_synced_) {
+        return false;
+    }
+    out = static_cast<uint64_t>(epoch_at_boot_ms_ + static_cast<int64_t>(uptime_ms));
+    return true;
+}
+
+// --- Очередь ---------------------------------------------------------------
+
+bool OtkStore::enqueue(QueuedRecord &rec) {
+    rec.seq = next_seq_++;
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    prefs.putUInt("qseq", next_seq_);
+    prefs.end();
+
+    JsonDocument doc;
+    doc["id"] = rec.id;
+    doc["boardUid"] = rec.boardUid;
+    doc["referenceId"] = rec.referenceId;
+    doc["referenceHash"] = rec.referenceHash;
+    doc["firmware"] = rec.firmware;
+    doc["boardType"] = rec.boardType;
+    doc["verdict"] = rec.verdict;
+    doc["detail"] = rec.detail;
+    doc["bootId"] = rec.bootId;
+    doc["uptimeMs"] = rec.uptimeMs;
+    doc["unixMs"] = rec.unixMs;
+    doc["seq"] = rec.seq;
+
+    String path = String(kQueueDir) + "/" + rec.id + ".json";
+    File f = LittleFS.open(path, "w");
+    if (!f) {
+        return false;
+    }
+    serializeJson(doc, f);
+    f.close();
+    return true;
+}
+
+size_t OtkStore::queueSize() {
+    size_t count = 0;
+    File dir = LittleFS.open(kQueueDir);
+    if (!dir) {
+        return 0;
+    }
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        count++;
+    }
+    return count;
+}
+
+bool OtkStore::readRecord(File &f, QueuedRecord &rec) {
+    JsonDocument doc;
+    if (deserializeJson(doc, f) != DeserializationError::Ok) {
+        return false;
+    }
+    rec.id = doc["id"].as<String>();
+    rec.boardUid = doc["boardUid"].as<String>();
+    rec.referenceId = doc["referenceId"].as<String>();
+    rec.referenceHash = doc["referenceHash"].as<String>();
+    rec.firmware = doc["firmware"].as<String>();
+    rec.boardType = doc["boardType"].as<String>();
+    rec.verdict = doc["verdict"].as<String>();
+    rec.detail = doc["detail"].as<String>();
+    rec.bootId = doc["bootId"] | 0u;
+    rec.uptimeMs = doc["uptimeMs"] | 0u;
+    rec.unixMs = doc["unixMs"] | static_cast<uint64_t>(0);
+    rec.seq = doc["seq"] | 0u;
+    return rec.id.length() > 0;
+}
+
+bool OtkStore::oldest(QueuedRecord &rec) {
+    File dir = LittleFS.open(kQueueDir);
+    if (!dir) {
+        return false;
+    }
+
+    bool found = false;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        QueuedRecord candidate;
+        if (readRecord(f, candidate) && (!found || candidate.seq < rec.seq)) {
+            rec = candidate;
+            found = true;
+        }
+    }
+    return found;
+}
+
+bool OtkStore::remove(const String &id) {
+    if (id.length() == 0 || id.indexOf('/') >= 0) {
+        return false;
+    }
+    return LittleFS.remove(String(kQueueDir) + "/" + id + ".json");
+}

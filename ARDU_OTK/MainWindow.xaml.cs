@@ -118,6 +118,7 @@ public sealed partial class MainWindow : Window
         {
             "references" => typeof(ReferencesPage),
             "osd" => typeof(OsdPage),
+            "tester" => typeof(TesterPage),
             "runs" => typeof(RunsPage),
             "network" => typeof(NetworkAdminPage),
             _ => typeof(MainPage),
