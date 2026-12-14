@@ -1,3 +1,4 @@
+#include <string.h>
 #include "status_display.h"
 #include <stdio.h>
 
@@ -105,80 +106,26 @@ void StatusDisplay::precheckLine(const PrecheckView &pre, char *line, size_t len
     }
 }
 
+// Сигнал выбирает ledSignal (precheck.cpp) — та же таблица, по которой станция
+// называет причину словами: индикатор и станция не могут разойтись.
 void StatusDisplay::updateLeds(const FcCheckResult &res, const PrecheckView &pre, uint32_t now) {
-    const uint8_t br = RGB_LED_BRIGHTNESS;
-
-    // Итог предпроверки важнее состояния связи: ради него тестер и подключают.
-    if (res.status == CheckStatus::ARDUPILOT_OK) {
-        if (pre.phase == PrecheckPhase::FAIL || pre.phase == PrecheckPhase::ERROR) {
-            setDiscreteLed(PIN_LED_OK, false);
-            setDiscreteLed(PIN_LED_ERR, true);
-            setDiscreteLed(PIN_LED_WAIT, false);
-            setRgb(br, 0, 0);
-            return;
-        }
-        if (pre.phase == PrecheckPhase::WAIT_VERSION || pre.phase == PrecheckPhase::READING) {
-            const bool blink = ((now / 250) % 2) == 0;
-            setDiscreteLed(PIN_LED_OK, false);
-            setDiscreteLed(PIN_LED_ERR, false);
-            setDiscreteLed(PIN_LED_WAIT, blink);
-            setRgb(0, blink ? br : 0, blink ? br : 0);
-            return;
-        }
+    const LedSignal signal = ledSignal(res, pre);
+    bool on = true;
+    if (signal.blink == LedBlink::SLOW) {
+        on = (now % 1000) < 500;
+    } else if (signal.blink == LedBlink::FAST) {
+        on = ((now / 120) % 2) == 0;
     }
 
-    switch (res.status) {
-        case CheckStatus::WAIT_USB: {
-            // Медленное мигание синим: ожидание подключения полетного контроллера
-            const bool pulse = (now % 1500) < 400;
-            setDiscreteLed(PIN_LED_OK, false);
-            setDiscreteLed(PIN_LED_ERR, false);
-            setDiscreteLed(PIN_LED_WAIT, pulse);
-            setRgb(0, 0, pulse ? br : 0);
-            break;
-        }
+    const uint16_t br = RGB_LED_BRIGHTNESS;
+    setRgb(on ? br * signal.r / 4 : 0, on ? br * signal.g / 4 : 0, on ? br * signal.b / 4 : 0);
 
-        case CheckStatus::PROBING_MAVLINK: {
-            // Быстрое мигание желтым: USB подключен, ждем MAVLink HEARTBEAT
-            const bool blink = ((now / 150) % 2) == 0;
-            setDiscreteLed(PIN_LED_OK, false);
-            setDiscreteLed(PIN_LED_ERR, false);
-            setDiscreteLed(PIN_LED_WAIT, blink);
-            setRgb(blink ? br : 0, blink ? br : 0, 0);
-            break;
-        }
-
-        case CheckStatus::ARDUPILOT_OK: {
-            // Постоянный зеленый: ArduPilot подтвержден
-            setDiscreteLed(PIN_LED_OK, true);
-            setDiscreteLed(PIN_LED_ERR, false);
-            setDiscreteLed(PIN_LED_WAIT, false);
-            setRgb(0, br, 0);
-            break;
-        }
-
-        case CheckStatus::ERR_LINK_LOST: {
-            // Частое мигание красным: потеряна связь MAVLink
-            const bool blink = ((now / 200) % 2) == 0;
-            setDiscreteLed(PIN_LED_OK, false);
-            setDiscreteLed(PIN_LED_ERR, blink);
-            setDiscreteLed(PIN_LED_WAIT, false);
-            setRgb(blink ? br : 0, 0, 0);
-            break;
-        }
-
-        case CheckStatus::ERR_NOT_CDC:
-        case CheckStatus::ERR_NO_MAVLINK:
-        case CheckStatus::ERR_NOT_ARDUPILOT:
-        default: {
-            // Постоянный красный: ошибка проверки (не ArduPilot / нет MAVLink / не CDC)
-            setDiscreteLed(PIN_LED_OK, false);
-            setDiscreteLed(PIN_LED_ERR, true);
-            setDiscreteLed(PIN_LED_WAIT, false);
-            setRgb(br, 0, 0);
-            break;
-        }
-    }
+    // Дискретные светодиоды (если распаяны) различают меньше; основной индикатор — RGB.
+    const bool good = strcmp(signal.code, "green") == 0;
+    const bool waiting = signal.code[0] == 'c' || signal.code[0] == 'y' || signal.code[0] == 'b';
+    setDiscreteLed(PIN_LED_OK, good && on);
+    setDiscreteLed(PIN_LED_ERR, !good && !waiting && on);
+    setDiscreteLed(PIN_LED_WAIT, waiting && on);
 }
 
 void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre, uint32_t now) {

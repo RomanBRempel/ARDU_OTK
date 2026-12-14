@@ -45,7 +45,9 @@ bool OtkStore::begin() {
     has_key_ = prefs.getBytes("key", key_, sizeof(key_)) == sizeof(key_);
     transport_ = prefs.getString("transport", "usb");
     ssid_ = prefs.getString("ssid", "");
+    name_ = prefs.getString("name", "");
     wifi_password_ = prefs.getString("wpass", "");
+    trial_ = prefs.isKey("ssid_old");
     prefs.end();
 
     loadReference();
@@ -232,6 +234,70 @@ bool OtkStore::setTransport(const char *mode, const char *ssid, const char *pass
         transport_ = mode;
         ssid_ = ssid ? ssid : "";
         wifi_password_ = password ? password : "";
+    }
+    return ok;
+}
+
+bool OtkStore::setWifiTrial(const char *ssid, const char *password) {
+    // Откатываться есть куда, только если тестер уже был в Wi‑Fi. Прежняя сеть
+    // при повторной смене не перезаписывается: откат всегда к последней рабочей.
+    const bool can_revert = transport_ == "wifi" && ssid_.length() > 0;
+    if (can_revert && !trial_) {
+        Preferences prefs;
+        prefs.begin(kNvs, false);
+        bool ok = prefs.putString("ssid_old", ssid_) > 0;
+        if (ok && wifi_password_.length() > 0) {
+            ok = prefs.putString("wpass_old", wifi_password_) > 0;
+        } else {
+            prefs.remove("wpass_old");
+        }
+        prefs.end();
+        if (!ok) {
+            return false;
+        }
+        trial_ = true;
+    }
+    return setTransport("wifi", ssid, password);
+}
+
+void OtkStore::confirmWifiTrial() {
+    if (!trial_) {
+        return;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    prefs.remove("ssid_old");
+    prefs.remove("wpass_old");
+    prefs.end();
+    trial_ = false;
+}
+
+bool OtkStore::revertWifiTrial() {
+    if (!trial_) {
+        return false;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, true);
+    const String ssid = prefs.getString("ssid_old", "");
+    const String password = prefs.getString("wpass_old", "");
+    prefs.end();
+    const bool ok = setTransport("wifi", ssid.c_str(), password.c_str());
+    confirmWifiTrial();
+    return ok;
+}
+
+bool OtkStore::setName(const char *name) {
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    bool ok = true;
+    if (name && *name) {
+        ok = prefs.putString("name", name) > 0;
+    } else {
+        prefs.remove("name");
+    }
+    prefs.end();
+    if (ok) {
+        name_ = name ? name : "";
     }
     return ok;
 }

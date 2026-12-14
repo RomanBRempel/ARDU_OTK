@@ -58,7 +58,18 @@ public:
     bool setKey(const uint8_t *key32);
     const String &transport() const { return transport_; }
     bool setTransport(const char *mode, const char *ssid, const char *password);
+
+    /// Сеть Wi‑Fi сменили по сети: прежняя запоминается, и если к новой тестер
+    /// не подключится, он вернётся к прежней — иначе удалённый тестер пришлось
+    /// бы везти к станции. trial — смена ещё не подтверждена подключением.
+    bool setWifiTrial(const char *ssid, const char *password);
+    bool wifiTrial() const { return trial_; }
+    void confirmWifiTrial();
+    bool revertWifiTrial();
     const String &ssid() const { return ssid_; }
+    /// Имя тестера, данное станцией; пусто — показывается MAC.
+    const String &name() const { return name_; }
+    bool setName(const char *name);
     const String &wifiPassword() const { return wifi_password_; }
 
     // --- Время ---
@@ -94,7 +105,9 @@ private:
     uint8_t key_[32] = {};
     String transport_ = "usb";
     String ssid_;
+    String name_;
     String wifi_password_;
+    bool trial_ = false;
 
     uint32_t boot_id_ = 0;
     bool time_synced_ = false;

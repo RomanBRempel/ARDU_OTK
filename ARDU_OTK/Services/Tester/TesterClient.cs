@@ -22,7 +22,13 @@ public sealed record TesterInfo(
     string Transport,
     int Queue,
     TesterReferenceInfo? Reference,
-    string Ssid = "");
+    string Ssid = "",
+    string Name = "",
+    TesterCheck? Check = null)
+{
+    /// <summary>Как тестер показывать: имя, а без него — MAC.</summary>
+    public string DisplayName => Name.Length > 0 ? Name : Mac;
+}
 
 /// <summary>Канал, которым тестер отдаёт отметки.</summary>
 public sealed record TesterTransport(string Mode, string Ssid, string Password)
@@ -32,7 +38,7 @@ public sealed record TesterTransport(string Mode, string Ssid, string Password)
     public static TesterTransport Wifi(string ssid, string password) => new("wifi", ssid, password);
 }
 
-/// <summary>Команды протокола тестера поверх <see cref="TesterLink"/>.</summary>
+/// <summary>Команды протокола тестера поверх кабеля или сети.</summary>
 public sealed class TesterClient
 {
     /// <summary>Версия протокола, которую понимает станция.</summary>
@@ -43,9 +49,9 @@ public sealed class TesterClient
     /// <summary>Байт прошивки в одном кадре: base64 от 768 байт — 1024 знака.</summary>
     private const int FirmwareChunk = 768;
 
-    private readonly TesterLink _link;
+    private readonly ITesterChannel _link;
 
-    public TesterClient(TesterLink link) => _link = link ?? throw new ArgumentNullException(nameof(link));
+    public TesterClient(ITesterChannel link) => _link = link ?? throw new ArgumentNullException(nameof(link));
 
     public async Task<TesterInfo> HelloAsync(CancellationToken ct = default, int attempts = 3)
     {
@@ -66,7 +72,16 @@ public sealed class TesterClient
             Str(r, "transport"),
             r["queue"]?.GetValue<int>() ?? 0,
             reference,
-            Str(r, "ssid"));
+            Str(r, "ssid"),
+            Str(r, "name"),
+            TesterCheck.Parse(r["check"]));
+    }
+
+    /// <summary>Имя тестера; пустое — показывать MAC.</summary>
+    public Task SetNameAsync(string name, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return _link.RequestAsync(new JsonObject { ["cmd"] = "name", ["name"] = name.Trim() }, ct: ct);
     }
 
     public Task SyncTimeAsync(CancellationToken ct = default) =>

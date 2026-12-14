@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
 using System.Text;
 using System.Globalization;
 using System.IO;
@@ -30,6 +31,45 @@ public sealed record BundledTesterFirmware(
     /// <summary>Можно прошить тестер с нуля, без его участия.</summary>
     public bool CanFlashFromScratch => Esptool is not null && Flash.Count > 0;
 }
+
+/// <summary>Где тестер: на COM-порту или в сети.</summary>
+public sealed record TesterTarget
+{
+    private TesterTarget(string? portName, IPEndPoint? endpoint, string? mac)
+    {
+        PortName = portName;
+        Endpoint = endpoint;
+        Mac = mac;
+    }
+
+    /// <summary>COM-порт; <c>null</c> — тестер в сети.</summary>
+    public string? PortName { get; }
+
+    /// <summary>Адрес команд тестера в сети; <c>null</c> — тестер на кабеле.</summary>
+    public IPEndPoint? Endpoint { get; }
+
+    /// <summary>MAC тестера в сети: по адресу может оказаться другой.</summary>
+    public string? Mac { get; }
+
+    public bool IsNetwork => Endpoint is not null;
+
+    public static TesterTarget Usb(string portName) =>
+        new(string.IsNullOrWhiteSpace(portName) ? throw new ArgumentException("Нужен COM-порт.", nameof(portName)) : portName, null, null);
+
+    public static TesterTarget Network(IPEndPoint endpoint, string mac) =>
+        new(null, endpoint ?? throw new ArgumentNullException(nameof(endpoint)), mac);
+
+    public override string ToString() => PortName ?? Endpoint!.Address.ToString();
+}
+
+/// <summary>Что поменять в тестере. <c>null</c> — оставить как есть.</summary>
+/// <param name="Reference">Эталон.</param>
+/// <param name="Transport">Канал отметок.</param>
+/// <param name="Name">Имя; пустая строка — стереть.</param>
+public sealed record TesterChanges(
+    CalibrationReference? Reference = null,
+    TesterTransport? Transport = null,
+    string? Name = null);
 
 /// <summary>Итог приёма отметок с тестера.</summary>
 /// <param name="Accepted">Принято новых.</param>
@@ -116,43 +156,60 @@ public sealed class TesterService
         bundled is not null && !string.Equals(info.Firmware, bundled.Version, StringComparison.Ordinal);
 
     /// <summary>Что тестер сообщает о себе.</summary>
-    public Task<TesterInfo> InspectAsync(string portName, CancellationToken ct = default) =>
-        WithClientAsync(portName, (client, c) => client.HelloAsync(c), ct);
+    public Task<TesterInfo> InspectAsync(TesterTarget target, CancellationToken ct = default) =>
+        WithClientAsync(target, (client, c) => client.HelloAsync(c), ct);
 
     /// <summary>
-    /// Настраивает тестер: время, ключ сети, канал выдачи и эталон.
+    /// Меняет в тестере то, что задано в <paramref name="changes"/>, и сверяет часы.
     /// </summary>
+    /// <remarks>
+    /// По кабелю тестер заодно получает ключ сети — так тестер регистрируется в
+    /// сети ОТК. По сети ключ не передаётся: он ушёл бы открытым текстом, а сами
+    /// команды по сети тестер принимает, только если они подписаны этим ключом.
+    /// </remarks>
     /// <exception cref="TesterException">Стенд не в сети, протокол не совпал или тестер отказал.</exception>
     public async Task<TesterInfo> ConfigureAsync(
-        string portName,
-        CalibrationReference reference,
-        TesterTransport transport,
+        TesterTarget target,
+        TesterChanges changes,
         IProgress<string>? progress,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(reference);
-        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(changes);
 
-        var network = await _store.GetNetworkStateAsync(ct).ConfigureAwait(false);
-        var key = PrecheckSignature.DeriveKey(network.NetworkCode)
-            ?? throw new TesterException(
-                "Стенд не подключён к сети ОТК: ключа, которым тестер подписывает отметки, нет.");
-
-        var compact = TesterReference.Build(reference);
+        var key = await RequireKeyAsync(
+            "Стенд не подключён к сети ОТК: ключа, которым тестер подписывает отметки, нет.", ct).ConfigureAwait(false);
+        var compact = changes.Reference is null ? null : TesterReference.Build(changes.Reference);
 
         return await WithClientAsync(
-            portName,
+            target,
             async (client, c) =>
             {
                 var info = await client.HelloAsync(c).ConfigureAwait(false);
                 EnsureProtocol(info);
 
-                progress?.Report("время и ключ сети");
+                progress?.Report("время");
                 await client.SyncTimeAsync(c).ConfigureAwait(false);
-                await client.SetKeyAsync(key, c).ConfigureAwait(false);
-                await client.SetTransportAsync(transport, c).ConfigureAwait(false);
+                if (!target.IsNetwork)
+                {
+                    await client.SetKeyAsync(key, c).ConfigureAwait(false);
+                }
 
-                await client.LoadReferenceAsync(compact, progress, c).ConfigureAwait(false);
+                if (changes.Name is not null)
+                {
+                    await client.SetNameAsync(changes.Name, c).ConfigureAwait(false);
+                }
+
+                if (changes.Transport is not null)
+                {
+                    await client.SetTransportAsync(changes.Transport, c).ConfigureAwait(false);
+                }
+
+                if (compact is not null)
+                {
+                    await client.LoadReferenceAsync(compact, progress, c).ConfigureAwait(false);
+                }
+
                 return await client.HelloAsync(c).ConfigureAwait(false);
             },
             ct).ConfigureAwait(false);
@@ -163,7 +220,7 @@ public sealed class TesterService
     /// тестеру только после того, как легла в реестр.
     /// </summary>
     public async Task<TesterCollectReport> CollectAsync(
-        string portName,
+        TesterTarget target,
         IProgress<string>? progress,
         CancellationToken ct = default)
     {
@@ -172,7 +229,7 @@ public sealed class TesterService
             ?? throw new TesterException("Стенд не подключён к сети ОТК: проверить подпись отметок нечем.");
 
         return await WithClientAsync(
-            portName,
+            target,
             async (client, c) =>
             {
                 EnsureProtocol(await client.HelloAsync(c).ConfigureAwait(false));
@@ -218,7 +275,7 @@ public sealed class TesterService
     /// очередь отметок лежат в разделах, которые при этом не стираются.
     /// </remarks>
     public async Task<TesterInfo> UpdateFirmwareAsync(
-        string portName,
+        TesterTarget target,
         IProgress<string>? progress,
         CancellationToken ct = default)
     {
@@ -229,9 +286,9 @@ public sealed class TesterService
         try
         {
             progress?.Report("опрос тестера…");
-            current = await WithClientAsync(portName, (client, c) => client.HelloAsync(c, attempts: 2), ct).ConfigureAwait(false);
+            current = await WithClientAsync(target, (client, c) => client.HelloAsync(c, attempts: 2), ct).ConfigureAwait(false);
         }
-        catch (TesterException) when (bundled.CanFlashFromScratch)
+        catch (TesterException) when (bundled.CanFlashFromScratch && !target.IsNetwork)
         {
             // Молчит — прошивка не наша. Пишется целиком ниже.
         }
@@ -240,7 +297,7 @@ public sealed class TesterService
         {
             var image = await File.ReadAllBytesAsync(bundled.Path, ct).ConfigureAwait(false);
             await WithClientAsync(
-                portName,
+                target,
                 async (client, c) =>
                 {
                     await client.UpdateFirmwareAsync(image, progress, c).ConfigureAwait(false);
@@ -250,17 +307,19 @@ public sealed class TesterService
         }
         else
         {
-            await FlashFromScratchAsync(portName, bundled, progress, ct).ConfigureAwait(false);
+            await FlashFromScratchAsync(target.PortName!, bundled, progress, ct).ConfigureAwait(false);
         }
 
-        // Тестер перезагружается в новую прошивку: ждём его на том же порту.
+        // Тестер перезагружается в новую прошивку: ждём его там же. По сети
+        // дольше — после перезагрузки он заново подключается к Wi‑Fi.
         progress?.Report("тестер перезагружается…");
+        var attempts = target.IsNetwork ? 15 : 5;
         for (var attempt = 0; ; attempt++)
         {
-            await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(target.IsNetwork ? 4 : 2), ct).ConfigureAwait(false);
             try
             {
-                var info = await InspectAsync(portName, ct).ConfigureAwait(false);
+                var info = await InspectAsync(target, ct).ConfigureAwait(false);
                 if (!string.Equals(info.Firmware, bundled.Version, StringComparison.Ordinal))
                 {
                     throw new TesterException(
@@ -269,7 +328,7 @@ public sealed class TesterService
 
                 return info;
             }
-            catch (TesterException) when (attempt < 5)
+            catch (TesterException) when (attempt < attempts)
             {
                 // Ещё загружается.
             }
@@ -441,12 +500,24 @@ public sealed class TesterService
         }
     }
 
+    private async Task<byte[]> RequireKeyAsync(string message, CancellationToken ct)
+    {
+        var network = await _store.GetNetworkStateAsync(ct).ConfigureAwait(false);
+        return PrecheckSignature.DeriveKey(network.NetworkCode) ?? throw new TesterException(message);
+    }
+
     private async Task<T> WithClientAsync<T>(
-        string portName,
+        TesterTarget target,
         Func<TesterClient, CancellationToken, Task<T>> action,
         CancellationToken ct)
     {
-        var link = await Task.Run(() => TesterLink.Open(portName), ct).ConfigureAwait(false);
+        ITesterChannel link = target.Endpoint is { } endpoint
+            ? await TesterNetLink.OpenAsync(
+                endpoint,
+                await RequireKeyAsync("Стенд не подключён к сети ОТК: команды тестеру по сети подписать нечем.", ct).ConfigureAwait(false),
+                target.Mac,
+                ct).ConfigureAwait(false)
+            : await Task.Run(() => TesterLink.Open(target.PortName!), ct).ConfigureAwait(false);
         await using (link.ConfigureAwait(false))
         {
             EventHandler<string> forward = (_, line) => LogLine?.Invoke(this, line);

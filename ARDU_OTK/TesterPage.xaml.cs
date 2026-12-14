@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -8,16 +9,16 @@ using System.Threading.Tasks;
 using ARDU_OTK.Services;
 using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Services.Sync;
 using ARDU_OTK.Services.Tester;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
 
 namespace ARDU_OTK;
 
 /// <summary>
-/// Тестер ESP32: опрос, загрузка эталона и ключа сети, приём отметок,
-/// обновление прошивки из этой установки.
+/// Тестеры ESP32: все, что на кабеле и в Wi‑Fi, одним списком. Настройки,
+/// приём отметок и прошивка применяются к выбранным в списке тестерам.
 /// </summary>
 public sealed partial class TesterPage : Page
 {
@@ -25,11 +26,15 @@ public sealed partial class TesterPage : Page
 
     private readonly AppServices _services = AppServices.Instance;
     private readonly StringBuilder _log = new();
+    private readonly ObservableCollection<TesterRow> _rows = [];
+    private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(5) };
     private CancellationTokenSource? _work;
 
     public TesterPage()
     {
         InitializeComponent();
+        TesterList.ItemsSource = _rows;
+        _clock.Tick += (_, _) => MergeNetworkTesters();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -37,15 +42,105 @@ public sealed partial class TesterPage : Page
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         _services.Tester.LogLine += OnTesterLog;
+        _services.Sync.TestersChanged += OnNetworkTestersChanged;
+        _services.Sync.StatusChanged += OnNetworkTestersChanged;
+        _clock.Start();
+
+        MergeNetworkTesters();
+        UpdateSelection();
         await RefreshPortsAsync();
         await LoadReferencesAsync();
-        ShowBundledFirmware(null);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _services.Tester.LogLine -= OnTesterLog;
+        _services.Sync.TestersChanged -= OnNetworkTestersChanged;
+        _services.Sync.StatusChanged -= OnNetworkTestersChanged;
+        _clock.Stop();
         _work?.Cancel();
+    }
+
+    private void OnNetworkTestersChanged(object? sender, EventArgs e) =>
+        DispatcherQueue.TryEnqueue(MergeNetworkTesters);
+
+    /// <summary>
+    /// Сводит в список тестеры из сети. Строки обновляются на месте, а не
+    /// пересоздаются: иначе каждый сигнал тестера сбрасывал бы выбор оператора.
+    /// </summary>
+    private void MergeNetworkTesters()
+    {
+        foreach (var tester in _services.Sync.Testers)
+        {
+            RowFor(tester.Mac).SetNetwork(tester);
+        }
+
+        EmptyText.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NetworkHint.Text = _services.Sync.State switch
+        {
+            SyncState.Running => "Тестеры в Wi‑Fi появляются в списке сами.",
+            SyncState.Disabled => "Тестеры в Wi‑Fi видны, когда включён обмен со станциями: Настройки → Обмен со станциями.",
+            SyncState.NoNetwork => "Тестеры в Wi‑Fi видны, когда стенд в сети ОТК.",
+            _ => "Порт обмена со станциями занят: тестеров в Wi‑Fi не видно.",
+        };
+
+        // Пропавший из сети тестер больше нельзя выбрать для действия по сети.
+        UpdateSelection();
+    }
+
+    private TesterRow RowFor(string mac)
+    {
+        var row = _rows.FirstOrDefault(r => string.Equals(r.Mac, mac, StringComparison.OrdinalIgnoreCase));
+        if (row is null)
+        {
+            row = new TesterRow(mac);
+            _rows.Add(row);
+        }
+
+        return row;
+    }
+
+    private IReadOnlyList<TesterRow> Selected => TesterList.SelectedItems.OfType<TesterRow>().ToList();
+
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateSelection();
+
+    private void UpdateSelection()
+    {
+        var selected = Selected;
+        var reachable = selected.Count(r => r.Target is not null);
+
+        SelectionTitle.Text = selected.Count switch
+        {
+            0 => "Выберите тестер в списке. Несколько — с Ctrl или Shift.",
+            1 => $"Тестер «{selected[0].Title}»" + (selected[0].Target is null ? " — сейчас не на связи." : string.Empty),
+            _ => string.Create(CultureInfo.CurrentCulture, $"Выбрано тестеров: {selected.Count}, на связи: {reachable}.")
+                 + " Имя задаётся только по одному.",
+        };
+
+        // Имя — одно на тестер: при выборе нескольких поле недоступно.
+        NameBox.IsEnabled = selected.Count == 1;
+        if (selected.Count == 1 && _work is null)
+        {
+            NameBox.Text = selected[0].Name;
+        }
+        else if (selected.Count != 1)
+        {
+            NameBox.Text = string.Empty;
+        }
+
+        var idle = _work is null && reachable > 0;
+        ApplyButton.IsEnabled = idle;
+        CollectButton.IsEnabled = idle;
+        var bundled = TesterService.FindBundledFirmware();
+        FirmwareButton.IsEnabled = idle && bundled is not null;
+        FirmwareText.Text = bundled is null
+            ? "В этой установке нет прошивки тестера (сборка без неё)."
+            : selected.Count == 0
+                ? $"Прошивка в установке: {bundled.Version}."
+                : string.Create(
+                    CultureInfo.CurrentCulture,
+                    $"Прошивка в установке: {bundled.Version}. Устарела у выбранных: {selected.Count(r => r.Firmware.Length > 0 && r.Firmware != bundled.Version)}.")
+                  + (bundled.CanFlashFromScratch ? " Тестер на кабеле без прошивки ARDU_OTK прошивается через загрузчик ESP32." : string.Empty);
     }
 
     private async Task RefreshPortsAsync()
@@ -59,6 +154,12 @@ public sealed partial class TesterPage : Page
         PortBox.ItemsSource = candidates;
         PortBox.SelectedItem = candidates.FirstOrDefault(p => p.PortName == previous)
             ?? (candidates.Count == 1 ? candidates[0] : null);
+
+        // Тестер, чей порт пропал, больше не на кабеле.
+        foreach (var row in _rows.Where(r => r.Port is { } port && candidates.All(c => c.PortName != port)).ToList())
+        {
+            row.ClearUsb();
+        }
     }
 
     private async Task LoadReferencesAsync()
@@ -66,11 +167,10 @@ public sealed partial class TesterPage : Page
         try
         {
             var references = await _services.LoadReferencesAsync();
-            ReferenceBox.ItemsSource = references;
-            if (references.Count == 1)
-            {
-                ReferenceBox.SelectedIndex = 0;
-            }
+            var choices = new List<ReferenceChoice> { new("не менять", null) };
+            choices.AddRange(references.Select(r => new ReferenceChoice(r.Name, r)));
+            ReferenceBox.ItemsSource = choices;
+            ReferenceBox.SelectedIndex = 0;
         }
         catch (Exception ex)
         {
@@ -78,37 +178,10 @@ public sealed partial class TesterPage : Page
         }
     }
 
-    private void ShowBundledFirmware(TesterInfo? info)
-    {
-        var bundled = TesterService.FindBundledFirmware();
-        if (bundled is null)
-        {
-            FirmwareText.Text = "В этой установке нет прошивки тестера (сборка без неё).";
-            FirmwareButton.IsEnabled = false;
-            return;
-        }
+    private async void OnRefreshPortsClick(object sender, RoutedEventArgs e) => await RefreshPortsAsync();
 
-        FirmwareButton.IsEnabled = _work is null;
-        FirmwareText.Text = info is null
-            ? $"Прошивка в установке: {bundled.Version}."
-              + (bundled.CanFlashFromScratch ? " Тестер без прошивки ARDU_OTK прошивается через загрузчик ESP32." : string.Empty)
-            : TesterService.NeedsUpdate(info, bundled)
-                ? $"Прошивка тестера {info.Firmware}, в установке {bundled.Version} — обновите."
-                : $"Прошивка тестера актуальна ({info.Firmware}).";
-    }
-
-    private void ShowInfo(TesterInfo info)
-    {
-        InfoText.Text = string.Create(
-            CultureInfo.CurrentCulture,
-            $"{info.Chip} · {info.Mac} · ключ сети {(info.KeySet ? "задан" : "не задан")} · канал {(info.Transport == "wifi" ? "Wi‑Fi «" + info.Ssid + "»" : "USB")} · неотданных отметок {info.Queue}");
-        ReferenceText.Text = info.Reference is { } r
-            ? string.Create(CultureInfo.CurrentCulture, $"Эталон: {r.Name} · {r.Params} параметров · прошивка {(r.Firmware.Length == 0 ? "любая" : r.Firmware)}")
-            : "Эталон не загружен.";
-        ShowBundledFirmware(info);
-    }
-
-    private async Task RunAsync(string what, Func<string, IProgress<string>, CancellationToken, Task> action)
+    /// <summary>Опрос по кабелю — так тестер попадает в список впервые.</summary>
+    private async void OnInspectClick(object sender, RoutedEventArgs e)
     {
         if (_work is not null)
         {
@@ -121,19 +194,185 @@ public sealed partial class TesterPage : Page
             return;
         }
 
+        await RunAsync(async ct =>
+        {
+            ProgressText.Text = "опрос " + port.PortName + "…";
+            var info = await _services.Tester.InspectAsync(TesterTarget.Usb(port.PortName), ct);
+
+            // На одном порту — один тестер: прежний, если там был другой, снят с кабеля.
+            foreach (var other in _rows.Where(r => r.Port == port.PortName && r.Mac != info.Mac).ToList())
+            {
+                other.ClearUsb();
+            }
+
+            var row = RowFor(info.Mac);
+            row.SetUsb(port.PortName, info);
+            row.SetStatus(info.KeySet ? string.Empty : "Не зарегистрирован в сети ОТК: нажмите «Применить».", failed: !info.KeySet);
+            EmptyText.Visibility = Visibility.Collapsed;
+            TesterList.SelectedItems.Clear();
+            TesterList.SelectedItem = row;
+            ProgressText.Text = string.Empty;
+        });
+    }
+
+    private async void OnApplyClick(object sender, RoutedEventArgs e)
+    {
+        var targets = Selected.Where(r => r.Target is not null).ToList();
+        var reference = (ReferenceBox.SelectedItem as ReferenceChoice)?.Reference;
+        var mode = (TransportBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+
+        TesterTransport? transport = mode switch
+        {
+            "usb" => TesterTransport.Usb,
+            "wifi" => TesterTransport.Wifi(SsidBox.Text.Trim(), WifiPasswordBox.Password),
+            _ => null,
+        };
+
+        if (transport is { Mode: "wifi", Ssid.Length: 0 })
+        {
+            ShowError("Укажите сеть Wi‑Fi.");
+            return;
+        }
+
+        // Тестер, которого по сети перевели бы на USB, из сети пропал бы: прошивка такое не примет.
+        if (transport?.Mode == "usb" && targets.Any(r => r.Target!.IsNetwork))
+        {
+            ShowError("Перевести тестер на USB можно только по кабелю: по сети он после этого стал бы недоступен.");
+            return;
+        }
+
+        string? name = null;
+        if (targets.Count == 1 && NameBox.Text.Trim() != targets[0].Name)
+        {
+            name = NameBox.Text.Trim();
+        }
+
+        var changes = new TesterChanges(reference, transport, name);
+        await ForEachAsync(
+            targets,
+            "настройка",
+            async (row, progress, ct) =>
+            {
+                var info = await _services.Tester.ConfigureAsync(row.Target!, changes, progress, ct);
+                row.SetInfo(info);
+                return transport?.Mode == "wifi" && row.Target!.IsNetwork
+                    ? "применено; тестер переподключается к сети «" + transport.Ssid + "»"
+                    : "применено";
+            });
+    }
+
+    private async void OnCollectClick(object sender, RoutedEventArgs e) =>
+        await ForEachAsync(
+            Selected.Where(r => r.Target is not null).ToList(),
+            "приём отметок",
+            async (row, progress, ct) =>
+            {
+                var report = await _services.Tester.CollectAsync(row.Target!, progress, ct);
+                if (report.Accepted > 0)
+                {
+                    _services.NotifyPrecheckChanged();
+                }
+
+                var text = string.Create(CultureInfo.CurrentCulture, $"принято {report.Accepted}, уже были {report.Duplicates}");
+                return report.Rejected > 0
+                    ? throw new TesterException(text + string.Create(
+                        CultureInfo.CurrentCulture,
+                        $", отклонено {report.Rejected}: тестер подписывает ключом другой сети — зарегистрируйте его заново по кабелю"))
+                    : text;
+            });
+
+    private async void OnFirmwareClick(object sender, RoutedEventArgs e) =>
+        await ForEachAsync(
+            Selected.Where(r => r.Target is not null).ToList(),
+            "обновление прошивки",
+            async (row, progress, ct) =>
+            {
+                var info = await _services.Tester.UpdateFirmwareAsync(row.Target!, progress, ct);
+                row.SetInfo(info);
+                return "прошивка " + info.Firmware;
+            });
+
+    private void OnCancelClick(object sender, RoutedEventArgs e) => _work?.Cancel();
+
+    /// <summary>
+    /// Выполняет действие над тестерами по очереди. Отказ одного не останавливает
+    /// остальных: итог каждого — в его строке, сводка — сверху.
+    /// </summary>
+    private async Task ForEachAsync(
+        IReadOnlyList<TesterRow> rows,
+        string what,
+        Func<TesterRow, IProgress<string>, CancellationToken, Task<string>> action)
+    {
+        if (rows.Count == 0)
+        {
+            ShowError("Нет выбранных тестеров на связи.");
+            return;
+        }
+
+        var failed = new List<string>();
+        var done = 0;
+        await RunAsync(async ct =>
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var row = rows[i];
+                var prefix = rows.Count == 1
+                    ? row.Title + ": "
+                    : string.Create(CultureInfo.CurrentCulture, $"{i + 1} из {rows.Count} · {row.Title}: ");
+                var progress = new Progress<string>(text => ProgressText.Text = prefix + text);
+                ProgressText.Text = prefix + what + "…";
+                row.SetStatus(what + "…", failed: false);
+
+                try
+                {
+                    row.SetStatus(await action(row, progress, ct), failed: false);
+                    done++;
+                }
+                catch (TesterException ex)
+                {
+                    row.SetStatus(ex.Message, failed: true);
+                    failed.Add(row.Title + " — " + ex.Message);
+                }
+            }
+        });
+
+        ProgressText.Text = string.Empty;
+        if (failed.Count == 0)
+        {
+            ShowSuccess(rows.Count == 1
+                ? $"{Capitalize(what)}: готово."
+                : string.Create(CultureInfo.CurrentCulture, $"{Capitalize(what)}: готово у всех {rows.Count}."));
+        }
+        else if (done + failed.Count == rows.Count)
+        {
+            ShowError(string.Create(CultureInfo.CurrentCulture, $"{Capitalize(what)}: готово у {done} из {rows.Count}. ")
+                + string.Join("; ", failed));
+        }
+    }
+
+    /// <summary>Одно действие за раз: тестер на кабеле не выдержит два соединения.</summary>
+    private async Task RunAsync(Func<CancellationToken, Task> body)
+    {
+        if (_work is not null)
+        {
+            return;
+        }
+
         _work = new CancellationTokenSource();
-        SetBusy(true);
         PageBar.IsOpen = false;
-        ProgressText.Text = what + "…";
-        var progress = new Progress<string>(text => ProgressText.Text = text);
+        InspectButton.IsEnabled = false;
+        PortBox.IsEnabled = false;
+        CancelButton.Visibility = Visibility.Visible;
+        UpdateSelection();
 
         try
         {
-            await action(port.PortName, progress, _work.Token);
+            await body(_work.Token);
         }
         catch (OperationCanceledException)
         {
-            ProgressText.Text = "отменено";
+            ProgressText.Text = "остановлено";
         }
         catch (TesterException ex)
         {
@@ -142,59 +381,18 @@ public sealed partial class TesterPage : Page
         }
         catch (Exception ex)
         {
-            ShowError($"{what}: {ex.Message}");
+            ShowError(ex.Message);
             ProgressText.Text = string.Empty;
         }
         finally
         {
             _work.Dispose();
             _work = null;
-            SetBusy(false);
+            InspectButton.IsEnabled = true;
+            PortBox.IsEnabled = true;
+            CancelButton.Visibility = Visibility.Collapsed;
+            UpdateSelection();
         }
-    }
-
-    private void SetBusy(bool busy)
-    {
-        InspectButton.IsEnabled = !busy;
-        ConfigureButton.IsEnabled = !busy;
-        CollectButton.IsEnabled = !busy;
-        FirmwareButton.IsEnabled = !busy && TesterService.FindBundledFirmware() is not null;
-        PortBox.IsEnabled = !busy;
-    }
-
-    private async void OnRefreshPortsClick(object sender, RoutedEventArgs e) => await RefreshPortsAsync();
-
-    private async void OnInspectClick(object sender, RoutedEventArgs e) =>
-        await RunAsync("опрос", async (port, _, ct) =>
-        {
-            ShowInfo(await _services.Tester.InspectAsync(port, ct));
-            ProgressText.Text = string.Empty;
-        });
-
-    private async void OnConfigureClick(object sender, RoutedEventArgs e)
-    {
-        if (ReferenceBox.SelectedItem is not CalibrationReference reference)
-        {
-            ShowError("Выберите эталон, который загрузить в тестер.");
-            return;
-        }
-
-        var transport = (TransportBox.SelectedItem as ComboBoxItem)?.Tag as string == "wifi"
-            ? TesterTransport.Wifi(SsidBox.Text.Trim(), WifiPasswordBox.Password)
-            : TesterTransport.Usb;
-        if (transport.Mode == "wifi" && transport.Ssid.Length == 0)
-        {
-            ShowError("Укажите сеть Wi‑Fi, через которую тестер будет отдавать отметки.");
-            return;
-        }
-
-        await RunAsync("загрузка эталона", async (port, progress, ct) =>
-        {
-            var info = await _services.Tester.ConfigureAsync(port, reference, transport, progress, ct);
-            ShowInfo(info);
-            ProgressText.Text = "эталон загружен";
-            ShowSuccess($"Эталон «{reference.Name}» загружен в тестер.");
-        });
     }
 
     private void OnTransportChanged(object sender, SelectionChangedEventArgs e)
@@ -209,41 +407,6 @@ public sealed partial class TesterPage : Page
         WifiPasswordBox.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void OnCollectClick(object sender, RoutedEventArgs e) =>
-        await RunAsync("приём отметок", async (port, progress, ct) =>
-        {
-            var report = await _services.Tester.CollectAsync(port, progress, ct);
-            ProgressText.Text = string.Empty;
-
-            var text = string.Create(
-                CultureInfo.CurrentCulture,
-                $"Принято отметок: {report.Accepted}. Уже были: {report.Duplicates}.");
-            if (report.Rejected > 0)
-            {
-                ShowError(text + string.Create(
-                    CultureInfo.CurrentCulture,
-                    $" Отклонено {report.Rejected}: подпись не сошлась — тестер настроен на другую сеть, загрузите эталон заново."));
-            }
-            else
-            {
-                ShowSuccess(text);
-            }
-
-            if (report.Accepted > 0)
-            {
-                _services.NotifyPrecheckChanged();
-            }
-        });
-
-    private async void OnFirmwareClick(object sender, RoutedEventArgs e) =>
-        await RunAsync("обновление прошивки", async (port, progress, ct) =>
-        {
-            var info = await _services.Tester.UpdateFirmwareAsync(port, progress, ct);
-            ShowInfo(info);
-            ProgressText.Text = string.Empty;
-            ShowSuccess($"Прошивка тестера обновлена до {info.Firmware}.");
-        });
-
     private void OnTesterLog(object? sender, string line) =>
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -257,6 +420,9 @@ public sealed partial class TesterPage : Page
             LogBox.SelectionStart = LogBox.Text.Length;
         });
 
+    private static string Capitalize(string text) =>
+        text.Length == 0 ? text : char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
+
     private void ShowError(string message)
     {
         PageBar.Severity = InfoBarSeverity.Error;
@@ -269,5 +435,11 @@ public sealed partial class TesterPage : Page
         PageBar.Severity = InfoBarSeverity.Success;
         PageBar.Message = message;
         PageBar.IsOpen = true;
+    }
+
+    /// <summary>Пункт списка эталонов; <see cref="Reference"/> = <c>null</c> — «не менять».</summary>
+    private sealed record ReferenceChoice(string Caption, CalibrationReference? Reference)
+    {
+        public override string ToString() => Caption;
     }
 }

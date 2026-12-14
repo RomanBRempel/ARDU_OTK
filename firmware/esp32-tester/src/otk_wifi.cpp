@@ -2,7 +2,9 @@
 
 #include <ArduinoJson.h>
 
+#include "config.h"
 #include "otk_records.h"
+#include "otk_remote.h"
 #include "otk_util.h"
 
 namespace {
@@ -15,6 +17,13 @@ constexpr uint32_t kStationLifetimeMs = 60000;
 constexpr uint32_t kQueueCheckMs = 2000;
 constexpr uint32_t kTcpConnectMs = 2000;
 constexpr uint32_t kTcpReplyMs = 5000;
+// Тестер, который ничего не отдаёт, всё равно напоминает о себе: по этим
+// запросам станции видят его в списке. Станция считает тестер пропавшим,
+// не слыша его втрое дольше.
+constexpr uint32_t kAnnounceMs = 10000;
+// Новую сеть, заданную по сети, тестер пытается поднять столько, прежде чем
+// вернуться к прежней.
+constexpr uint32_t kTrialTimeoutMs = 90000;
 
 const char *stateName(OtkWifi::State s) {
     switch (s) {
@@ -29,8 +38,9 @@ const char *stateName(OtkWifi::State s) {
 }
 } // namespace
 
-void OtkWifi::begin(OtkStore &store) {
+void OtkWifi::begin(OtkStore &store, const Precheck &precheck) {
     store_ = &store;
+    precheck_ = &precheck;
 }
 
 void OtkWifi::enter(State next) {
@@ -39,6 +49,10 @@ void OtkWifi::enter(State next) {
     }
     state_ = next;
     state_ms_ = millis();
+}
+
+bool OtkWifi::connected() const {
+    return state_ != State::OFF && state_ != State::CONNECTING && WiFi.status() == WL_CONNECTED;
 }
 
 void OtkWifi::stop() {
@@ -73,8 +87,11 @@ void OtkWifi::update(bool busy) {
         queue_ = store_->queueSize();
     }
 
-    // Сеть нужна, когда есть что отдать или часы ещё не сверены со станцией.
+    // Станция нужна, когда есть что отдать или часы ещё не сверены с ней.
+    // Сама сеть держится всегда: по ней тестером управляют.
     const bool needed = queue_ > 0 || !store_->timeSynced();
+
+    handleTrial(now);
 
     if (state_ != State::OFF && state_ != State::CONNECTING && state_ != State::BACKOFF &&
         WiFi.status() != WL_CONNECTED) {
@@ -84,9 +101,7 @@ void OtkWifi::update(bool busy) {
 
     switch (state_) {
         case State::OFF:
-            if (!needed) {
-                return;
-            }
+            join_started_ms_ = now;
             WiFi.mode(WIFI_STA);
             WiFi.setAutoReconnect(true);
             WiFi.begin(ssid_.c_str(), password_.length() ? password_.c_str() : nullptr);
@@ -97,9 +112,14 @@ void OtkWifi::update(bool busy) {
         case State::CONNECTING:
             if (WiFi.status() == WL_CONNECTED) {
                 Serial.printf("[WIFI] connected, ip %s\n", WiFi.localIP().toString().c_str());
+                if (store_->wifiTrial()) {
+                    store_->confirmWifiTrial();
+                    Serial.println("[WIFI] new network confirmed");
+                }
                 if (!udp_open_) {
                     udp_open_ = udp_.begin(kBeaconPort) == 1;
                 }
+                sendProbe();
                 enter(needed ? State::SEARCHING : State::IDLE);
             } else if (now - state_ms_ >= kConnectTimeoutMs) {
                 Serial.printf("[WIFI] cannot join '%s'\n", ssid_.c_str());
@@ -121,6 +141,9 @@ void OtkWifi::update(bool busy) {
 
         case State::IDLE:
             listenBeacons();
+            if (now - probe_ms_ >= kAnnounceMs) {
+                sendProbe();
+            }
             if (needed) {
                 enter(station_port_ != 0 && now - station_seen_ms_ < kStationLifetimeMs ? State::READY
                                                                                         : State::SEARCHING);
@@ -144,6 +167,9 @@ void OtkWifi::update(bool busy) {
 
         case State::READY:
             listenBeacons();
+            if (now - probe_ms_ >= kAnnounceMs) {
+                sendProbe();
+            }
             if (queue_ == 0) {
                 enter(State::IDLE);
                 return;
@@ -167,16 +193,41 @@ void OtkWifi::sendProbe() {
         return;
     }
 
+    // Сведения о себе — только для списка на станции. Они не подписаны и ничего
+    // не решают: всё, что станция делает с тестером, идёт подписанными командами.
     JsonDocument doc;
     doc["v"] = 1;
     doc["op"] = "probe";
     doc["tag"] = tag_;
+    doc["mac"] = otk::deviceMac();
+    doc["name"] = store_->name();
+    doc["fw"] = TESTER_FW_VERSION;
+    doc["ctl"] = OtkRemote::kPort;
+    doc["queue"] = static_cast<uint32_t>(queue_);
+    if (store_->hasReference()) {
+        doc["refId"] = store_->refId();
+        doc["refName"] = store_->refName();
+    }
+    precheck_->describe(doc["check"].to<JsonObject>());
     String text;
     serializeJson(doc, text);
 
     udp_.beginPacket(IPAddress(255, 255, 255, 255), kBeaconPort);
     udp_.write(reinterpret_cast<const uint8_t *>(text.c_str()), text.length());
     udp_.endPacket();
+}
+
+void OtkWifi::handleTrial(uint32_t now) {
+    if (!store_->wifiTrial() || state_ == State::OFF || connected()) {
+        return;
+    }
+    if (now - join_started_ms_ < kTrialTimeoutMs) {
+        return;
+    }
+
+    Serial.printf("[WIFI] '%s' did not come up, back to the previous network\n", ssid_.c_str());
+    store_->revertWifiTrial();
+    // Сеть в хранилище сменилась: следующий update переподключится к прежней.
 }
 
 void OtkWifi::listenBeacons() {

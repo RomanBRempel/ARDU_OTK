@@ -24,6 +24,30 @@ public sealed record SyncPeer(
     DateTimeOffset? LastSyncUtc,
     string? LastError);
 
+/// <summary>
+/// Тестер в Wi‑Fi, каким он сам себя описал в последнем сигнале. Сведения не
+/// подписаны и служат только списку: всё, что станция делает с тестером, идёт
+/// по <see cref="ARDU_OTK.Services.Tester.TesterNetLink"/> с подписью.
+/// </summary>
+public sealed record NetworkTester(
+    string Mac,
+    string Name,
+    string Firmware,
+    IPEndPoint Control,
+    int Queue,
+    string? ReferenceId,
+    string? ReferenceName,
+    DateTimeOffset LastSeenUtc,
+    ARDU_OTK.Services.Tester.TesterCheck? Check = null)
+{
+    /// <summary>Тестер пропал из сети: не слышно втрое дольше такта его сигналов.</summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(35);
+
+    public bool Online => DateTimeOffset.UtcNow - LastSeenUtc < Lifetime;
+
+    public string DisplayName => Name.Length > 0 ? Name : Mac;
+}
+
 /// <summary>Состояние обмена для экрана настроек.</summary>
 public enum SyncState
 {
@@ -63,6 +87,7 @@ public sealed class StationSyncService : IAsyncDisposable
     private readonly int _beaconPort;
     private readonly int _syncPort;
     private readonly ConcurrentDictionary<string, PeerState> _peers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, NetworkTester> _testers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _wake = new(0);
     private readonly CancellationTokenSource _stop = new();
     private Task? _main;
@@ -98,6 +123,16 @@ public sealed class StationSyncService : IAsyncDisposable
             .Select(p => new SyncPeer(p.Node, p.Endpoint, p.LastSeenUtc, p.LastSyncUtc, p.LastError))
             .OrderBy(p => p.Endpoint.ToString(), StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>
+    /// Тестеры, которых станция слышала с запуска, — и пропавшие тоже: их
+    /// показывают как «не в сети», чтобы было видно, что тестер замолчал.
+    /// </summary>
+    public IReadOnlyList<NetworkTester> Testers =>
+        _testers.Values.OrderBy(t => t.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    /// <summary>Тестер появился или его сведения изменились. Приходит из фонового потока.</summary>
+    public event EventHandler? TestersChanged;
 
     public void Start() => _main ??= Task.Run(() => RunAsync(_stop.Token));
 
@@ -330,7 +365,8 @@ public sealed class StationSyncService : IAsyncDisposable
         switch (Str(message, "op"))
         {
             case "probe":
-                // Тестер ищет станцию: ответ ему лично.
+                // Тестер ищет станцию и заодно сообщает о себе: ответ ему лично.
+                RememberTester(message, packet.RemoteEndPoint.Address);
                 await SendBeaconAsync(session, packet.RemoteEndPoint, reply: true).ConfigureAwait(false);
                 return;
 
@@ -381,6 +417,46 @@ public sealed class StationSyncService : IAsyncDisposable
     }
 
     // --- Обмен записями -----------------------------------------------------
+
+    private void RememberTester(JsonObject message, IPAddress address)
+    {
+        var mac = Str(message, "mac");
+        // Прошивка 0.18 о себе не сообщала: такой тестер в список не попадает,
+        // и управлять им по сети нельзя, пока его не обновят по кабелю.
+        if (mac.Length == 0
+            || message["ctl"] is not JsonValue ctl
+            || !ctl.TryGetValue<int>(out var port)
+            || port is <= 0 or >= 65536)
+        {
+            return;
+        }
+
+        var tester = new NetworkTester(
+            mac,
+            Str(message, "name"),
+            Str(message, "fw"),
+            new IPEndPoint(address, port),
+            message["queue"] is JsonValue q && q.TryGetValue<int>(out var queue) ? queue : 0,
+            Str(message, "refId") is { Length: > 0 } refId ? refId : null,
+            Str(message, "refName") is { Length: > 0 } refName ? refName : null,
+            DateTimeOffset.UtcNow,
+            ARDU_OTK.Services.Tester.TesterCheck.Parse(message["check"]));
+
+        var changed = true;
+        _testers.AddOrUpdate(
+            mac,
+            tester,
+            (_, old) =>
+            {
+                changed = old with { LastSeenUtc = tester.LastSeenUtc } != tester || !old.Online;
+                return tester;
+            });
+
+        if (changed)
+        {
+            TestersChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     private void ScheduleSyncs(Session session)
     {

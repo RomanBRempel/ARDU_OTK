@@ -4,21 +4,53 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:ARDU_OTK"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
+
+    <Page.Resources>
+        <DataTemplate x:Key="TesterTemplate" x:DataType="local:TesterRow">
+            <StackPanel
+                Padding="4,8"
+                Opacity="{x:Bind Opacity, Mode=OneWay}"
+                Spacing="2">
+                <TextBlock
+                    FontWeight="SemiBold"
+                    Style="{StaticResource AppBodyTextStyle}"
+                    Text="{x:Bind Title, Mode=OneWay}" />
+                <TextBlock
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    Text="{x:Bind Where, Mode=OneWay}" />
+                <TextBlock
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    Text="{x:Bind Details, Mode=OneWay}"
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    Text="{x:Bind Check, Mode=OneWay}"
+                    TextWrapping="Wrap"
+                    Visibility="{x:Bind CheckVisibility, Mode=OneWay}" />
+                <TextBlock
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    Text="{x:Bind Status, Mode=OneWay}"
+                    TextWrapping="Wrap"
+                    Visibility="{x:Bind StatusVisibility, Mode=OneWay}" />
+            </StackPanel>
+        </DataTemplate>
+    </Page.Resources>
 
     <Grid Padding="24" RowSpacing="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TextBlock Style="{StaticResource AppTitleTextStyle}" Text="Тестер ESP32" />
+        <TextBlock Style="{StaticResource AppTitleTextStyle}" Text="Тестеры ESP32" />
 
         <InfoBar
             x:Name="PageBar"
@@ -27,9 +59,9 @@
             IsOpen="False" />
 
         <!--
-            Порт тестера выбирается явно: на станции тот же список COM-портов,
-            что и для полётника, и угадывать, какой из них тестер, значило бы
-            однажды открыть порт полётника посреди приёмки.
+            Новый тестер подключается кабелем: так он получает ключ сети ОТК —
+            регистрируется. Порт выбирается явно: угадывать, какой из COM-портов
+            тестер, значило бы однажды открыть порт полётника посреди приёмки.
         -->
         <Grid Grid.Row="2" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
@@ -43,138 +75,169 @@
                 x:Name="PortBox"
                 MinWidth="280"
                 DisplayMemberPath="Caption"
+                Header="Тестер на кабеле"
                 PlaceholderText="порт тестера" />
 
             <Button
                 Grid.Column="1"
+                VerticalAlignment="Bottom"
                 Click="OnRefreshPortsClick"
-                Content="Обновить список" />
+                Content="Обновить порты" />
 
             <Button
                 x:Name="InspectButton"
                 Grid.Column="2"
+                VerticalAlignment="Bottom"
                 Click="OnInspectClick"
-                Content="Опросить" />
-        </Grid>
-
-        <!--  Состояние тестера после опроса.  -->
-        <Border
-            Grid.Row="3"
-            Padding="16"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-            BorderThickness="1"
-            CornerRadius="8">
-            <StackPanel Spacing="6">
-                <TextBlock
-                    x:Name="InfoText"
-                    Style="{StaticResource AppBodyTextStyle}"
-                    Text="Тестер не опрошен."
-                    TextWrapping="Wrap" />
-                <TextBlock
-                    x:Name="ReferenceText"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Style="{StaticResource AppCaptionTextStyle}"
-                    TextWrapping="Wrap" />
-                <TextBlock
-                    x:Name="FirmwareText"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Style="{StaticResource AppCaptionTextStyle}"
-                    TextWrapping="Wrap" />
-            </StackPanel>
-        </Border>
-
-        <!--
-            Канал доставки отметок. По Wi‑Fi тестер сам находит любую станцию
-            своей сети ОТК в цехе и отдаёт ей отметки, без кабеля. Сеть и
-            пароль Wi‑Fi уходят на тестер вместе с эталоном.
-        -->
-        <Grid Grid.Row="4" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-
-            <ComboBox
-                x:Name="TransportBox"
-                MinWidth="160"
-                Header="Канал отметок"
-                SelectedIndex="0"
-                SelectionChanged="OnTransportChanged">
-                <ComboBoxItem Content="USB" Tag="usb" />
-                <ComboBoxItem Content="Wi‑Fi" Tag="wifi" />
-            </ComboBox>
-
-            <TextBox
-                x:Name="SsidBox"
-                Grid.Column="1"
-                MinWidth="200"
-                Header="Сеть Wi‑Fi"
-                MaxLength="32"
-                Visibility="Collapsed" />
-
-            <PasswordBox
-                x:Name="WifiPasswordBox"
-                Grid.Column="2"
-                MinWidth="200"
-                Header="Пароль Wi‑Fi"
-                MaxLength="63"
-                Visibility="Collapsed" />
-        </Grid>
-
-        <Grid Grid.Row="5" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-
-            <ComboBox
-                x:Name="ReferenceBox"
-                MinWidth="280"
-                DisplayMemberPath="Name"
-                PlaceholderText="эталон для тестера" />
-
-            <Button
-                x:Name="ConfigureButton"
-                Grid.Column="1"
-                Click="OnConfigureClick"
-                Content="Загрузить эталон"
-                Style="{StaticResource AccentButtonStyle}" />
-
-            <Button
-                x:Name="CollectButton"
-                Grid.Column="2"
-                Click="OnCollectClick"
-                Content="Забрать отметки" />
-
-            <Button
-                x:Name="FirmwareButton"
-                Grid.Column="3"
-                Click="OnFirmwareClick"
-                Content="Обновить прошивку" />
+                Content="Опросить по USB" />
 
             <TextBlock
-                x:Name="ProgressText"
-                Grid.Column="4"
-                VerticalAlignment="Center"
+                x:Name="NetworkHint"
+                Grid.Column="3"
+                VerticalAlignment="Bottom"
                 Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                 Style="{StaticResource AppCaptionTextStyle}"
-                TextTrimming="CharacterEllipsis" />
+                TextWrapping="Wrap" />
         </Grid>
 
-        <!--  Журнал тестера: строки, которые он пишет в тот же порт.  -->
-        <TextBox
-            x:Name="LogBox"
-            Grid.Row="6"
-            AcceptsReturn="True"
-            FontFamily="Consolas"
-            IsReadOnly="True"
-            ScrollViewer.VerticalScrollBarVisibility="Auto"
-            TextWrapping="NoWrap" />
+        <Grid Grid.Row="3" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" MinWidth="320" />
+                <ColumnDefinition Width="3*" />
+            </Grid.ColumnDefinitions>
+
+            <!--  Все тестеры: на кабеле и в Wi‑Fi. Выбор нескольких — Ctrl/Shift.  -->
+            <Border
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <Grid>
+                    <ListView
+                        x:Name="TesterList"
+                        ItemTemplate="{StaticResource TesterTemplate}"
+                        SelectionChanged="OnSelectionChanged"
+                        SelectionMode="Extended" />
+                    <TextBlock
+                        x:Name="EmptyText"
+                        Margin="16"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource AppBodyTextStyle}"
+                        Text="Тестеров пока нет. Подключите тестер кабелем и нажмите «Опросить по USB»; тестеры в Wi‑Fi появятся сами."
+                        TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+
+            <Grid Grid.Column="1" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!--  Настройки относятся к выбранным в списке тестерам — заголовок называет их.  -->
+                <Border
+                    Padding="16"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8">
+                    <StackPanel Spacing="12">
+                        <TextBlock
+                            x:Name="SelectionTitle"
+                            FontWeight="SemiBold"
+                            Style="{StaticResource AppBodyTextStyle}"
+                            Text="Выберите тестер в списке."
+                            TextWrapping="Wrap" />
+
+                        <TextBox
+                            x:Name="NameBox"
+                            MaxWidth="360"
+                            HorizontalAlignment="Left"
+                            Header="Имя тестера"
+                            MaxLength="32"
+                            PlaceholderText="например, Склад 1" />
+
+                        <ComboBox
+                            x:Name="ReferenceBox"
+                            MinWidth="320"
+                            Header="Эталон" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <ComboBox
+                                x:Name="TransportBox"
+                                MinWidth="180"
+                                Header="Канал отметок"
+                                SelectedIndex="0"
+                                SelectionChanged="OnTransportChanged">
+                                <ComboBoxItem Content="не менять" Tag="" />
+                                <ComboBoxItem Content="USB" Tag="usb" />
+                                <ComboBoxItem Content="Wi‑Fi" Tag="wifi" />
+                            </ComboBox>
+                            <TextBox
+                                x:Name="SsidBox"
+                                MinWidth="200"
+                                Header="Сеть Wi‑Fi"
+                                MaxLength="32"
+                                Visibility="Collapsed" />
+                            <PasswordBox
+                                x:Name="WifiPasswordBox"
+                                MinWidth="200"
+                                Header="Пароль Wi‑Fi"
+                                MaxLength="63"
+                                Visibility="Collapsed" />
+                        </StackPanel>
+
+                        <TextBlock
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            Text="Новый тестер по кабелю заодно получает ключ сети ОТК — после этого его можно настраивать и обновлять по Wi‑Fi. Если тестер не подключится к новой сети Wi‑Fi, через полторы минуты он вернётся к прежней."
+                            TextWrapping="Wrap" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Button
+                                x:Name="ApplyButton"
+                                Click="OnApplyClick"
+                                Content="Применить"
+                                Style="{StaticResource AccentButtonStyle}" />
+                            <Button
+                                x:Name="CollectButton"
+                                Click="OnCollectClick"
+                                Content="Забрать отметки" />
+                            <Button
+                                x:Name="FirmwareButton"
+                                Click="OnFirmwareClick"
+                                Content="Обновить прошивку" />
+                            <Button
+                                x:Name="CancelButton"
+                                Click="OnCancelClick"
+                                Content="Остановить"
+                                Visibility="Collapsed" />
+                        </StackPanel>
+
+                        <TextBlock
+                            x:Name="ProgressText"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="FirmwareText"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!--  Журнал тестера на кабеле: строки, которые он пишет в тот же порт.  -->
+                <TextBox
+                    x:Name="LogBox"
+                    Grid.Row="1"
+                    AcceptsReturn="True"
+                    FontFamily="Consolas"
+                    Header="Журнал тестера на кабеле"
+                    IsReadOnly="True"
+                    ScrollViewer.VerticalScrollBarVisibility="Auto"
+                    TextWrapping="NoWrap" />
+            </Grid>
+        </Grid>
     </Grid>
 </Page>

@@ -15,12 +15,15 @@ public:
     void begin(OtkStore &store, Precheck &precheck);
     void update();
 
+    /// Выполняет команду. remote — пришла по сети: ключ сети так не меняется,
+    /// он передавался бы открытым текстом.
+    void dispatch(JsonDocument &req, JsonDocument &resp, bool remote);
+
     /// Идёт обновление прошивки: предпроверку не запускать.
     bool updating() const { return fw_active_; }
 
 private:
     void handleLine(const char *line, size_t len);
-    void dispatch(JsonDocument &req, JsonDocument &resp);
     void send(JsonDocument &resp);
 
     void cmdHello(JsonDocument &resp);

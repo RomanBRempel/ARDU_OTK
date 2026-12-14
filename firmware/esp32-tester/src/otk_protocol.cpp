@@ -78,7 +78,7 @@ void OtkProtocol::handleLine(const char *line, size_t len) {
 
     JsonDocument resp;
     resp["seq"] = req["seq"];
-    dispatch(req, resp);
+    dispatch(req, resp, false);
     send(resp);
 }
 
@@ -102,7 +102,7 @@ static bool fail(JsonDocument &resp, const String &error) {
     return false;
 }
 
-void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp) {
+void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
     const String cmd = req["cmd"] | "";
     String error;
     resp["ok"] = true;
@@ -148,6 +148,17 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp) {
         }
         resp["params"] = static_cast<uint32_t>(store_->params().size());
         resp["rules"] = static_cast<uint32_t>(store_->rules().size());
+    } else if (cmd == "name") {
+        const String name = req["name"] | "";
+        if (name.length() > 32 || name.indexOf('\t') >= 0 || name.indexOf('\n') >= 0) {
+            fail(resp, "имя тестера — до 32 знаков");
+            return;
+        }
+        if (!store_->setName(name.c_str())) {
+            fail(resp, "имя не сохранено");
+        }
+    } else if (cmd == "key" && remote) {
+        fail(resp, "ключ сети меняется только по USB");
     } else if (cmd == "key") {
         uint8_t key[32];
         if (!otk::hexToBytes(req["hex"] | "", key, sizeof(key))) {
@@ -161,6 +172,11 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp) {
         const String mode = req["mode"] | "";
         const String ssid = req["ssid"] | "";
         const String password = req["password"] | "";
+        if (mode == "usb" && remote) {
+            // По сети тестер, переведённый на USB, стал бы недоступен.
+            fail(resp, "выключить Wi-Fi можно только по USB");
+            return;
+        }
         if (mode == "usb") {
             if (!store_->setTransport("usb", "", "")) {
                 fail(resp, "канал не сохранён");
@@ -177,7 +193,9 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp) {
             fail(resp, "сеть Wi-Fi — до 32 знаков, пароль — 8–63 знака или пусто");
             return;
         }
-        if (!store_->setTransport("wifi", ssid.c_str(), password.c_str())) {
+        const bool saved = remote ? store_->setWifiTrial(ssid.c_str(), password.c_str())
+                                  : store_->setTransport("wifi", ssid.c_str(), password.c_str());
+        if (!saved) {
             fail(resp, "канал не сохранён");
         }
     } else if (cmd == "next") {
@@ -206,11 +224,13 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     resp["proto"] = kVersion;
     resp["chip"] = ESP.getChipModel();
     resp["mac"] = otk::deviceMac();
+    resp["name"] = store_->name();
     resp["fw"] = TESTER_FW_VERSION;
     resp["keySet"] = store_->hasKey();
     resp["transport"] = store_->transport();
     resp["ssid"] = store_->ssid();
     resp["queue"] = static_cast<uint32_t>(store_->queueSize());
+    precheck_->describe(resp["check"].to<JsonObject>());
 
     if (store_->hasReference()) {
         JsonObject ref = resp["reference"].to<JsonObject>();

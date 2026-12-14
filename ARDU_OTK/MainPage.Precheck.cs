@@ -137,7 +137,8 @@ public sealed partial class MainPage
         // Пометки тестера (kind "note") — не расхождения: «@more» несёт число
         // не поместившихся в отметку, «@time» — что время проверки неизвестно.
         var all = StationPrecheck.ReadDetail(record);
-        var mismatches = all.Where(m => m.Kind != "note").ToList();
+        var mismatches = all.Where(m => m.Kind is not ("note" or "fixed")).ToList();
+        var fixedByTester = all.Where(m => m.Kind == "fixed").ToList();
         var notes = all.Where(m => m.Kind == "note").ToList();
         var beyond = notes.Where(n => n.Name == "@more")
             .Sum(n => int.TryParse(n.Actual, NumberStyles.Integer, CultureInfo.InvariantCulture, out var k) ? k : 0);
@@ -145,6 +146,15 @@ public sealed partial class MainPage
         foreach (var note in notes.Where(n => n.Name != "@more"))
         {
             sb.AppendLine().Append(note.Actual);
+        }
+
+        if (fixedByTester.Count > 0)
+        {
+            sb.AppendLine().AppendLine().Append("Тестер записал из эталона (").Append(fixedByTester.Count).Append("):");
+            foreach (var m in fixedByTester.Take(12))
+            {
+                sb.AppendLine().Append("• ").Append(m.Name).Append(": было ").Append(m.Actual).Append(", стало ").Append(m.Expected);
+            }
         }
 
         if (mismatches.Count > 0)

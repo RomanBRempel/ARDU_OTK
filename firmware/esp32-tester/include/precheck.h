@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <MAVLink.h>
 #include <vector>
 
@@ -23,8 +24,22 @@ struct PrecheckView {
     uint16_t received = 0;
     uint16_t total = 0;
     uint16_t mismatches = 0;
+    uint16_t fixed = 0;      // Параметров, которые тестер записал в борт из эталона
     char message[40] = "";
 };
+
+// Сигнал индикатора. Одна причина — один сигнал, и наоборот: оператор у стенда
+// читает причину по цвету без станции. Таблица — docs/esp32-tester-protocol.md,
+// «Индикатор»; код уходит станции (поле check.led) и там называется словами.
+enum class LedBlink : uint8_t { STEADY, SLOW, FAST };
+
+struct LedSignal {
+    const char *code;   // Например "magenta" — то же имя знает станция (TesterCheck)
+    uint8_t r, g, b;    // Доли яркости 0..4
+    LedBlink blink;
+};
+
+LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre);
 
 // Предпроверка: та же сверка, что TesterReference.Evaluate на станции
 // (docs/esp32-tester-protocol.md, раздел «Сверка на тестере»).
@@ -33,6 +48,10 @@ public:
     void begin(OtkStore &store, ArduPilotChecker &checker, UsbCdcHost &usb);
     void update();
     const PrecheckView &view() const { return view_; }
+
+    /// Состояние полётника и итог сверки для станции — то же, что значат
+    /// светодиод и OLED: станция показывает причину красного индикатора.
+    void describe(JsonObject out) const;
 
     /// Строка прошивки в формате станции (SerialVehicleLink.HandleAutopilotVersion).
     static String firmwareString(const FcCheckResult &res);
@@ -57,6 +76,7 @@ private:
     void fail(const char *message);
     void requestList();
     void requestMissing();
+    bool writeFixes();
     void evaluate();
     bool isControlled(const char *name) const;
 
@@ -72,4 +92,16 @@ private:
     uint8_t idle_rounds_ = 0;
     uint8_t list_requests_ = 0;
     std::vector<BoardParam> board_;
+
+    // Расходящиеся параметры тестер записывает в борт значениями эталона и
+    // сверяет таблицу заново — один раз за подключение, чтобы не писать по кругу
+    // параметр, который борт не принимает.
+    struct Fix {
+        char name[17];
+        float value;
+        float old;
+        uint8_t type;
+    };
+    std::vector<Fix> fixes_;
+    bool fix_round_ = false;
 };

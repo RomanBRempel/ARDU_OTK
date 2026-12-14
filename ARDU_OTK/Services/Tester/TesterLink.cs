@@ -38,7 +38,20 @@ public sealed class TesterException : Exception
 /// или уводили его в режим прошивки ПЗУ.
 /// </para>
 /// </remarks>
-public sealed class TesterLink : IAsyncDisposable
+/// <summary>Канал команд тестера: кабель (<see cref="TesterLink"/>) или сеть (<see cref="TesterNetLink"/>).</summary>
+public interface ITesterChannel : IAsyncDisposable
+{
+    /// <summary>Строка журнала тестера (не ответ протокола). Приходит из фонового потока.</summary>
+    event EventHandler<string>? LogLine;
+
+    /// <summary>Где тестер: «COM17» или «192.168.1.40».</summary>
+    string Where { get; }
+
+    /// <summary>Отправляет команду и ждёт ответ. Отказ тестера — <see cref="TesterException"/>.</summary>
+    Task<JsonObject> RequestAsync(JsonObject request, TimeSpan? timeout = null, int attempts = 3, CancellationToken ct = default);
+}
+
+public sealed class TesterLink : ITesterChannel
 {
     public const int BaudRate = 115200;
 
@@ -61,6 +74,8 @@ public sealed class TesterLink : IAsyncDisposable
     public event EventHandler<string>? LogLine;
 
     public string PortName => _port.PortName;
+
+    public string Where => _port.PortName;
 
     /// <summary>Открывает порт тестера.</summary>
     /// <exception cref="TesterException">Порт не открылся.</exception>

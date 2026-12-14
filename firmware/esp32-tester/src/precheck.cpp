@@ -53,6 +53,8 @@ void Precheck::reset() {
     received_at_last_round_ = 0;
     idle_rounds_ = 0;
     list_requests_ = 0;
+    fixes_.clear();
+    fix_round_ = false;
 }
 
 void Precheck::fail(const char *message) {
@@ -187,6 +189,21 @@ void Precheck::requestList() {
     checker_->send(*usb_, msg);
     list_requests_++;
     Serial.printf("[PRECHECK] PARAM_REQUEST_LIST (#%u)\n", list_requests_);
+}
+
+bool Precheck::writeFixes() {
+    const FcCheckResult &res = checker_->result();
+    for (const Fix &fix : fixes_) {
+        mavlink_message_t msg;
+        mavlink_msg_param_set_pack(TESTER_MAVLINK_SYSID, TESTER_MAVLINK_COMPID, &msg, res.sysid, res.compid,
+                                   fix.name, fix.value, fix.type);
+        checker_->send(*usb_, msg);
+        // Борт пишет каждый параметр во флеш: без паузы очередь CDC переполняется.
+        delay(15);
+    }
+    Serial.printf("[PRECHECK] wrote %u reference values to the board, re-reading\n",
+                  static_cast<unsigned>(fixes_.size()));
+    return true;
 }
 
 void Precheck::requestMissing() {
@@ -348,6 +365,14 @@ void Precheck::evaluate() {
         } else if (!valuesEqual(p.value, b->value, b->type)) {
             const String actual = formatValue(b->value);
             add(p.name, "differs", &expected, &actual);
+            if (!fix_round_) {
+                Fix fix{};
+                strncpy(fix.name, p.name, 16);
+                fix.value = p.value;
+                fix.old = b->value;
+                fix.type = b->type;
+                fixes_.push_back(fix);
+            }
         }
     }
 
@@ -359,6 +384,27 @@ void Precheck::evaluate() {
         }
     }
 
+    // Есть что исправить — пишем эталон в борт и читаем таблицу заново; отметка
+    // будет по итогу второй сверки. На взведённом борту параметры не трогаем.
+    if (!fix_round_ && !fixes_.empty()) {
+        fix_round_ = true;
+        if (!res.armed && writeFixes()) {
+            board_.clear();
+            board_.shrink_to_fit();
+            view_ = PrecheckView{};
+            view_.phase = PrecheckPhase::READING;
+            view_.fixed = static_cast<uint16_t>(fixes_.size());
+            received_at_last_round_ = 0;
+            idle_rounds_ = 0;
+            list_requests_ = 0;
+            phase_started_ms_ = millis();
+            last_rx_ms_ = phase_started_ms_;
+            requestList();
+            return;
+        }
+        fixes_.clear();
+    }
+
     if (total > items.size()) {
         JsonObject o = items.add<JsonObject>();
         o["name"] = "@more";
@@ -366,6 +412,20 @@ void Precheck::evaluate() {
         o["expected"] = nullptr;
         o["actual"] = String(total - (items.size() - 1));
     }
+
+    // Что тестер исправил — в отметку, после расхождений и «@more» (счёт «@more»
+    // идёт только по расхождениям): станция показывает, с чем борт пришёл.
+    for (const Fix &fix : fixes_) {
+        if (items.size() >= 2 * kMaxDetail) {
+            break;
+        }
+        JsonObject o = items.add<JsonObject>();
+        o["name"] = fix.name;
+        o["kind"] = "fixed";
+        o["expected"] = formatValue(fix.value);
+        o["actual"] = formatValue(fix.old);
+    }
+
 
     QueuedRecord rec;
     rec.id = otk::uuid4();
@@ -384,6 +444,7 @@ void Precheck::evaluate() {
     rec.unixMs = store_->nowUnixMs(unix_ms) ? unix_ms : 0;
 
     view_.mismatches = static_cast<uint16_t>(total > 0xFFFF ? 0xFFFF : total);
+    view_.fixed = static_cast<uint16_t>(fixes_.size());
     view_.phase = total == 0 ? PrecheckPhase::PASS : PrecheckPhase::FAIL;
     board_.clear();
     board_.shrink_to_fit();
@@ -394,4 +455,69 @@ void Precheck::evaluate() {
 
     Serial.printf("[PRECHECK] %s: UID %s, mismatches %u, record %s\n",
                   rec.verdict.c_str(), rec.boardUid.c_str(), static_cast<unsigned>(total), rec.id.c_str());
+}
+
+namespace {
+const char *phaseName(PrecheckPhase phase) {
+    switch (phase) {
+        case PrecheckPhase::NO_REFERENCE: return "no_reference";
+        case PrecheckPhase::WAIT_VERSION: return "wait_version";
+        case PrecheckPhase::READING:      return "reading";
+        case PrecheckPhase::PASS:         return "pass";
+        case PrecheckPhase::FAIL:         return "fail";
+        case PrecheckPhase::ERROR:        return "error";
+        default:                          return "idle";
+    }
+}
+} // namespace
+
+LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre) {
+    switch (res.status) {
+        case CheckStatus::WAIT_USB:          return {"red_slow", 4, 0, 0, LedBlink::SLOW};
+        case CheckStatus::ERR_NOT_CDC:       return {"white", 3, 3, 3, LedBlink::STEADY};
+        case CheckStatus::ERR_NOT_ARDUPILOT: return {"white_slow", 3, 3, 3, LedBlink::SLOW};
+        case CheckStatus::PROBING_MAVLINK:   return {"yellow_slow", 4, 4, 0, LedBlink::SLOW};
+        case CheckStatus::ERR_NO_MAVLINK:    return {"red", 4, 0, 0, LedBlink::STEADY};
+        case CheckStatus::ERR_LINK_LOST:     return {"red_fast", 4, 0, 0, LedBlink::FAST};
+        case CheckStatus::ARDUPILOT_OK:
+        default:
+            break;
+    }
+
+    switch (pre.phase) {
+        case PrecheckPhase::NO_REFERENCE: return {"blue", 0, 0, 4, LedBlink::STEADY};
+        case PrecheckPhase::FAIL:         return {"magenta", 4, 0, 4, LedBlink::STEADY};
+        case PrecheckPhase::ERROR:        return {"orange", 4, 1, 0, LedBlink::STEADY};
+        case PrecheckPhase::PASS:         return {"green", 0, 4, 0, LedBlink::STEADY};
+        case PrecheckPhase::READING:
+            // Перечитывает таблицу после записи эталона в борт.
+            if (pre.fixed > 0) {
+                return {"cyan_fast", 0, 4, 4, LedBlink::FAST};
+            }
+            return {"cyan_slow", 0, 4, 4, LedBlink::SLOW};
+        case PrecheckPhase::WAIT_VERSION:
+        case PrecheckPhase::IDLE:
+        default:
+            // ArduPilot опознан, сверка начинается — тот же «идёт сверка».
+            return {"cyan_slow", 0, 4, 4, LedBlink::SLOW};
+    }
+}
+
+void Precheck::describe(JsonObject out) const {
+    out["led"] = ledSignal(checker_->result(), view_).code;
+    out["fc"] = ArduPilotChecker::statusName(checker_->result().status);
+    out["phase"] = phaseName(view_.phase);
+    if (view_.phase == PrecheckPhase::FAIL) {
+        out["mismatches"] = view_.mismatches;
+    }
+    if (view_.fixed > 0) {
+        out["fixed"] = view_.fixed;
+    }
+    if (view_.phase == PrecheckPhase::READING) {
+        out["received"] = view_.received;
+        out["total"] = view_.total;
+    }
+    if (view_.message[0] != '\0') {
+        out["message"] = view_.message;
+    }
 }

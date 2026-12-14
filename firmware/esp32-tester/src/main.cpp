@@ -6,6 +6,7 @@
 #include "otk_store.h"
 #include "precheck.h"
 #include "otk_protocol.h"
+#include "otk_remote.h"
 #include "otk_wifi.h"
 
 static UsbCdcHost g_usb_host;
@@ -15,6 +16,7 @@ static OtkStore g_store;
 static Precheck g_precheck;
 static OtkProtocol g_protocol;
 static OtkWifi g_wifi;
+static OtkRemote g_remote;
 
 void setup() {
     // Кадр протокола станции с куском прошивки — до ~3 КБ: штатного буфера в 256 байт мало.
@@ -33,7 +35,8 @@ void setup() {
     g_checker.begin();
     g_precheck.begin(g_store, g_checker, g_usb_host);
     g_protocol.begin(g_store, g_precheck);
-    g_wifi.begin(g_store);
+    g_wifi.begin(g_store, g_precheck);
+    g_remote.begin(g_store, g_protocol);
 
     if (!g_usb_host.begin(USB_CDC_BAUDRATE)) {
         Serial.println("[MAIN] FATAL: USB Host failed to start!");
@@ -53,6 +56,10 @@ void loop() {
         // со станцией блокирует цикл на секунды, а поток PARAM_VALUE ждать не будет.
         g_wifi.update(g_precheck.view().phase == PrecheckPhase::READING);
     }
+
+    // Команды станции по сети — и во время обновления прошивки: по этому
+    // соединению она и идёт.
+    g_remote.update(g_wifi.connected());
 
     g_display.update(g_checker.result(), g_precheck.view());
 
