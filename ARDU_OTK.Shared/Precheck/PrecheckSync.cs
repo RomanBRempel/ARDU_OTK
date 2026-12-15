@@ -54,6 +54,13 @@ public static class PrecheckSync
         return Convert.ToHexString(HMACSHA256.HashData(key, TagInfo), 0, 8);
     }
 
+    /// <summary>
+    /// Отпечаток станции в маяке: вектор отметок и справочник мастеров.
+    /// Совпал у соседа — обмениваться нечем.
+    /// </summary>
+    public static string Digest(IReadOnlyDictionary<string, long> vector, IEnumerable<MasterRecord> masters) =>
+        Digest(vector) + MasterRecord.Fingerprint(masters);
+
     /// <summary>Отпечаток версионного вектора: совпал — обмениваться нечем.</summary>
     public static string Digest(IReadOnlyDictionary<string, long> vector)
     {
@@ -155,6 +162,12 @@ public static class PrecheckSync
             ["signature"] = record.Signature,
         };
 
+        if (record.MasterId.Length > 0)
+        {
+            o["masterId"] = record.MasterId;
+            o["masterName"] = record.MasterName;
+        }
+
         if (withOrigin)
         {
             o["originNode"] = record.OriginNode;
@@ -199,6 +212,8 @@ public static class PrecheckSync
         {
             OriginNode = Str(o, "originNode"),
             OriginSeq = o["originSeq"] is JsonValue v && v.TryGetValue<long>(out var seq) ? seq : 0,
+            MasterId = Str(o, "masterId"),
+            MasterName = Str(o, "masterName"),
         };
     }
 

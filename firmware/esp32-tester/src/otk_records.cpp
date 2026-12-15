@@ -3,7 +3,8 @@
 #include "otk_util.h"
 
 namespace {
-constexpr const char *kFormatTag = "ardu-otk-precheck/1"; // PrecheckSignature.FormatTag
+constexpr const char *kFormatTag = "ardu-otk-precheck/1";           // PrecheckSignature.FormatTag
+constexpr const char *kFormatTagMaster = "ardu-otk-precheck/2";     // PrecheckSignature.FormatTagWithMaster
 } // namespace
 
 namespace otk {
@@ -42,7 +43,8 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
     // 🔴 Каноническая форма — PrecheckSignature.Canonical на станции, байт в байт.
     String canonical;
     canonical.reserve(512 + detail.length());
-    canonical += kFormatTag; canonical += '\n';
+    const bool with_master = rec.masterId.length() > 0;
+    canonical += with_master ? kFormatTagMaster : kFormatTag; canonical += '\n';
     canonical += rec.id; canonical += '\n';
     canonical += rec.boardUid; canonical += '\n';
     canonical += "esp32"; canonical += '\n';
@@ -53,6 +55,10 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
     canonical += rec.boardType; canonical += '\n';
     canonical += rec.verdict; canonical += '\n';
     canonical += checked; canonical += '\n';
+    if (with_master) {
+        canonical += rec.masterId; canonical += '\n';
+        canonical += rec.masterName; canonical += '\n';
+    }
     canonical += detail;
 
     String signature;
@@ -76,6 +82,10 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
     r["detail"] = detail;
     r["checkedUtc"] = checked;
     r["signature"] = signature;
+    if (with_master) {
+        r["masterId"] = rec.masterId;
+        r["masterName"] = rec.masterName;
+    }
     return true;
 }
 

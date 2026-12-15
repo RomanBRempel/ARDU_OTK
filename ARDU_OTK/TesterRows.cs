@@ -3,7 +3,9 @@ using System.ComponentModel;
 using System.Globalization;
 using ARDU_OTK.Services.Sync;
 using ARDU_OTK.Services.Tester;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 
 namespace ARDU_OTK;
 
@@ -58,6 +60,11 @@ public sealed class TesterRow : INotifyPropertyChanged
 
     public string Firmware => _info?.Firmware ?? _network?.Firmware ?? string.Empty;
 
+    /// <summary>Мастер, за которым закреплён тестер; пусто — не закреплён.</summary>
+    public string MasterId => _info?.MasterId ?? _network?.MasterId ?? string.Empty;
+
+    public string MasterName => _info?.MasterName ?? _network?.MasterName ?? string.Empty;
+
     public string Where
     {
         get
@@ -87,22 +94,56 @@ public sealed class TesterRow : INotifyPropertyChanged
             var queue = _info?.Queue ?? _network?.Queue ?? 0;
             return string.Create(
                 CultureInfo.CurrentCulture,
-                $"прошивка {(Firmware.Length == 0 ? "?" : Firmware)} · эталон {(reference is { Length: > 0 } ? reference : "не загружен")} · не отдано {queue}");
+                $"мастер {(MasterName.Length > 0 ? MasterName : "не закреплён")} · прошивка {(Firmware.Length == 0 ? "?" : Firmware)} · эталон {(reference is { Length: > 0 } ? reference : "не загружен")} · не отдано {queue}");
         }
     }
+
+    // Свежее из двух: сигнал из сети приходит раз в 10 с, опрос — по кнопке.
+    private TesterCheck? CurrentCheck =>
+        _network is { Online: true } n && n.Check is not null ? n.Check : _info?.Check ?? _network?.Check;
 
     /// <summary>Что тестер видит сейчас — причина цвета его индикатора.</summary>
     public string Check
     {
         get
         {
-            // Свежее из двух: сигнал из сети приходит раз в 10 с, опрос — по кнопке.
-            var check = _network is { Online: true } n && n.Check is not null ? n.Check : _info?.Check ?? _network?.Check;
+            var check = CurrentCheck;
             return check is null ? string.Empty
-                : check.Led.Length > 0 ? "● " + check.Led + ": " + check.Text
+                : check.Led.Length > 0 ? check.Led + ": " + check.Text
                 : "сейчас: " + check.Text;
         }
     }
+
+    /// <summary>Сигнал индикатора тестера; <c>null</c> — тестер не на связи или прошивка цвет не сообщает.</summary>
+    public LedLook? Led => Online && CurrentCheck is { LedCode.Length: > 0 } c ? TesterCheck.Look(c.LedCode) : null;
+
+    /// <summary>Индикатор на экране: тот же цвет, что у светодиода тестера.</summary>
+    public Brush LedBrush
+    {
+        get
+        {
+            var look = Led;
+            if (look is null)
+            {
+                return new SolidColorBrush(Colors.Transparent);
+            }
+
+            // Доли 0..4, как в прошивке; погашенный канал чуть подсвечен, чтобы белый на светлой теме был виден.
+            static byte Channel(byte share) => (byte)(share * 255 / 4);
+            return new SolidColorBrush(Windows.UI.Color.FromArgb(255, Channel(look.R), Channel(look.G), Channel(look.B)));
+        }
+    }
+
+    public Visibility LedVisibility => Led is null ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>Мигание — по часам станции той же формулой, что в прошивке (фаза со светодиодом не совпадает).</summary>
+    public double LedOpacity => Led?.IsOn(Environment.TickCount64) == false ? 0.15 : 1.0;
+
+    /// <summary>Мигает ли индикатор — такт экрана нужен только таким строкам.</summary>
+    public bool LedBlinks => Led is { Blink: not LedBlink.Steady };
+
+    /// <summary>Такт мигания индикатора на экране.</summary>
+    public void TickLed() => Raise(nameof(LedOpacity));
 
     public Visibility CheckVisibility => Check.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
@@ -151,7 +192,7 @@ public sealed class TesterRow : INotifyPropertyChanged
 
     private void RaiseAll()
     {
-        foreach (var name in new[] { nameof(Port), nameof(Network), nameof(Info), nameof(Online), nameof(Target), nameof(Title), nameof(Name), nameof(Firmware), nameof(Where), nameof(Details), nameof(Opacity), nameof(Check), nameof(CheckVisibility) })
+        foreach (var name in new[] { nameof(Port), nameof(Network), nameof(Info), nameof(Online), nameof(Target), nameof(Title), nameof(Name), nameof(Firmware), nameof(MasterId), nameof(MasterName), nameof(Where), nameof(Details), nameof(Opacity), nameof(Check), nameof(CheckVisibility), nameof(Led), nameof(LedBrush), nameof(LedVisibility), nameof(LedOpacity), nameof(LedBlinks) })
         {
             Raise(name);
         }

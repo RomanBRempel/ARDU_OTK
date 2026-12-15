@@ -165,6 +165,18 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
         if (!store_->setName(name.c_str())) {
             fail(resp, "имя не сохранено");
         }
+    } else if (cmd == "master") {
+        // Мастер, за которым закреплён тестер: ключ из справочника станций и ФИО.
+        const String id = req["id"] | "";
+        const String name = req["name"] | "";
+        if ((id.length() != 0 && id.length() != 36) || name.length() > 128 ||
+            name.indexOf('\n') >= 0 || id.indexOf('\n') >= 0 || (id.length() > 0 && name.length() == 0)) {
+            fail(resp, "мастер — ключ (GUID) и ФИО");
+            return;
+        }
+        if (!store_->setMaster(id.c_str(), name.c_str())) {
+            fail(resp, "мастер не сохранён");
+        }
     } else if (cmd == "key" && remote) {
         fail(resp, "ключ сети меняется только по USB");
     } else if (cmd == "key") {
@@ -233,6 +245,11 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     resp["chip"] = ESP.getChipModel();
     resp["mac"] = otk::deviceMac();
     resp["name"] = store_->name();
+    if (store_->masterId().length() > 0) {
+        JsonObject master = resp["master"].to<JsonObject>();
+        master["id"] = store_->masterId();
+        master["name"] = store_->masterName();
+    }
     resp["fw"] = TESTER_FW_VERSION;
     resp["keySet"] = store_->hasKey();
     resp["transport"] = store_->transport();

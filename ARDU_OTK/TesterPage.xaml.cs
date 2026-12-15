@@ -11,6 +11,7 @@ using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Store;
 using ARDU_OTK.Services.Sync;
 using ARDU_OTK.Services.Tester;
+using ARDU_OTK.Shared.Precheck;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -28,6 +29,9 @@ public sealed partial class TesterPage : Page
     private readonly StringBuilder _log = new();
     private readonly ObservableCollection<TesterRow> _rows = [];
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(5) };
+
+    // Такт мигания индикаторов: часто — 120 мс, поэтому чаще вдвое.
+    private readonly DispatcherTimer _blink = new() { Interval = TimeSpan.FromMilliseconds(60) };
     private CancellationTokenSource? _work;
 
     public TesterPage()
@@ -35,6 +39,16 @@ public sealed partial class TesterPage : Page
         InitializeComponent();
         TesterList.ItemsSource = _rows;
         _clock.Tick += (_, _) => MergeNetworkTesters();
+        _blink.Tick += (_, _) =>
+        {
+            foreach (var row in _rows)
+            {
+                if (row.LedBlinks)
+                {
+                    row.TickLed();
+                }
+            }
+        };
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -44,13 +58,115 @@ public sealed partial class TesterPage : Page
         _services.Tester.LogLine += OnTesterLog;
         _services.Sync.TestersChanged += OnNetworkTestersChanged;
         _services.Sync.StatusChanged += OnNetworkTestersChanged;
+        _services.MastersChanged += OnMastersChanged;
         _clock.Start();
+        _blink.Start();
 
         MergeNetworkTesters();
         UpdateSelection();
         await RefreshPortsAsync();
         await LoadReferencesAsync();
+        await LoadMastersAsync();
         await CheckFirmwareReleaseAsync();
+    }
+
+    private void OnMastersChanged(object? sender, EventArgs e) =>
+        DispatcherQueue.TryEnqueue(async () => await LoadMastersAsync());
+
+    /// <summary>Справочник мастеров: в выбор для тестеров — только включённые.</summary>
+    private async Task LoadMastersAsync()
+    {
+        try
+        {
+            var masters = await _services.LoadMastersAsync();
+            var keepMaster = (MasterBox.SelectedItem as MasterChoice)?.Assignment?.Master?.Id;
+            var choices = new List<MasterChoice>
+            {
+                new("не менять", null),
+                new("— не закреплять —", MasterAssignment.None),
+            };
+            choices.AddRange(masters.Where(m => m.IsActive).Select(m => new MasterChoice(m.DisplayName, new MasterAssignment(m))));
+            MasterBox.ItemsSource = choices;
+            MasterBox.SelectedItem = choices.FirstOrDefault(c => keepMaster is not null && c.Assignment?.Master?.Id == keepMaster) ?? choices[0];
+
+            var keepRow = (MastersList.SelectedItem as MasterRow)?.Master.Id;
+            var rows = masters.Select(m => new MasterRow(m)).ToList();
+            MastersList.ItemsSource = rows;
+            MastersList.SelectedItem = rows.FirstOrDefault(r => r.Master.Id == keepRow);
+
+            var canManage = _services.Network.CanManageMasters;
+            MasterAddButton.IsEnabled = canManage;
+            MasterNameBox.IsEnabled = canManage;
+            MasterCodeBox.IsEnabled = canManage;
+            if (!canManage)
+            {
+                MastersHint.Text = "Справочник ведут администратор и контролёр. Мастер не удаляется, а выключается: на него ссылаются отметки.";
+            }
+
+            UpdateMasterButtons();
+        }
+        catch (Exception ex)
+        {
+            ShowError("Мастера не прочитаны: " + ex.Message);
+        }
+    }
+
+    private void OnMasterSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (MastersList.SelectedItem is MasterRow row)
+        {
+            MasterNameBox.Text = row.Master.Name;
+            MasterCodeBox.Text = row.Master.Code;
+        }
+
+        UpdateMasterButtons();
+    }
+
+    private void UpdateMasterButtons()
+    {
+        var row = MastersList.SelectedItem as MasterRow;
+        var canManage = _services.Network.CanManageMasters;
+        MasterSaveButton.IsEnabled = canManage && row is not null;
+        MasterToggleButton.IsEnabled = canManage && row is not null;
+        MasterToggleButton.Content = row?.Master.IsActive == false ? "Включить" : "Выключить";
+    }
+
+    private async void OnMasterAddClick(object sender, RoutedEventArgs e)
+    {
+        await SaveMasterAsync(Guid.Empty, MasterCodeBox.Text, MasterNameBox.Text, isActive: true, "Мастер добавлен");
+    }
+
+    private async void OnMasterSaveClick(object sender, RoutedEventArgs e)
+    {
+        if (MastersList.SelectedItem is MasterRow row)
+        {
+            await SaveMasterAsync(row.Master.Id, MasterCodeBox.Text, MasterNameBox.Text, row.Master.IsActive, "Мастер сохранён");
+        }
+    }
+
+    private async void OnMasterToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (MastersList.SelectedItem is MasterRow row)
+        {
+            var m = row.Master;
+            await SaveMasterAsync(m.Id, m.Code, m.Name, !m.IsActive, m.IsActive ? "Мастер выключен" : "Мастер включён");
+        }
+    }
+
+    private async Task SaveMasterAsync(Guid id, string code, string name, bool isActive, string done)
+    {
+        try
+        {
+            var saved = await _services.SaveMasterAsync(id, code, name, isActive);
+            await LoadMastersAsync();
+            ShowSuccess(saved.IsSigned
+                ? $"{done}: {saved.DisplayName}. Справочник разойдётся по станциям сети."
+                : $"{done}: {saved.DisplayName}. Станция не в сети ОТК — мастер останется только здесь.");
+        }
+        catch (Exception ex) when (ex is CalibrationStoreException or InvalidOperationException)
+        {
+            ShowError(ex.Message);
+        }
     }
 
     /// <summary>
@@ -84,7 +200,9 @@ public sealed partial class TesterPage : Page
         _services.Tester.LogLine -= OnTesterLog;
         _services.Sync.TestersChanged -= OnNetworkTestersChanged;
         _services.Sync.StatusChanged -= OnNetworkTestersChanged;
+        _services.MastersChanged -= OnMastersChanged;
         _clock.Stop();
+        _blink.Stop();
         _work?.Cancel();
     }
 
@@ -274,7 +392,8 @@ public sealed partial class TesterPage : Page
             name = NameBox.Text.Trim();
         }
 
-        var changes = new TesterChanges(reference, transport, name);
+        var master = (MasterBox.SelectedItem as MasterChoice)?.Assignment;
+        var changes = new TesterChanges(reference, transport, name, master);
         await ForEachAsync(
             targets,
             "настройка",
@@ -469,6 +588,18 @@ public sealed partial class TesterPage : Page
         PageBar.Severity = InfoBarSeverity.Success;
         PageBar.Message = message;
         PageBar.IsOpen = true;
+    }
+
+    /// <summary>Пункт выбора мастера; <see cref="Assignment"/> = <c>null</c> — «не менять».</summary>
+    private sealed record MasterChoice(string Caption, MasterAssignment? Assignment)
+    {
+        public override string ToString() => Caption;
+    }
+
+    /// <summary>Строка справочника мастеров.</summary>
+    private sealed record MasterRow(MasterRecord Master)
+    {
+        public override string ToString() => Master.IsActive ? Master.DisplayName : Master.DisplayName + " — выключен";
     }
 
     /// <summary>Пункт списка эталонов; <see cref="Reference"/> = <c>null</c> — «не менять».</summary>

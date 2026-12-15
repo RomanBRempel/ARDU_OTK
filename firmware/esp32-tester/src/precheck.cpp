@@ -486,6 +486,8 @@ void Precheck::evaluate() {
     snprintf(board_type, sizeof(board_type), "0x%08lX", static_cast<unsigned long>(res.board_version));
     rec.boardType = board_type;
     rec.verdict = total == 0 ? "pass" : "fail";
+    rec.masterId = store_->masterId();
+    rec.masterName = store_->masterName();
     serializeJson(detail, rec.detail);
     rec.bootId = store_->bootId();
     rec.uptimeMs = millis();

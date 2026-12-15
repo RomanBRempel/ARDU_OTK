@@ -50,10 +50,47 @@ public sealed partial class SqliteCalibrationStore
             CheckedUtc    TEXT    NOT NULL,
             ReceivedUtc   TEXT    NOT NULL,
             Signature     TEXT    NOT NULL,
+            MasterId      TEXT    NOT NULL DEFAULT '',
+            MasterName    TEXT    NOT NULL DEFAULT '',
             UNIQUE (OriginNode, OriginSeq)
         );
 
         CREATE INDEX IF NOT EXISTS IX_Precheck_Uid ON Precheck(BoardUid, CheckedUtc DESC);
+
+        CREATE TABLE IF NOT EXISTS Master (
+            Id         TEXT    PRIMARY KEY,
+            Code       TEXT    NOT NULL,
+            Name       TEXT    NOT NULL,
+            IsActive   INTEGER NOT NULL,
+            ChangedUtc TEXT    NOT NULL,
+            ChangedBy  TEXT    NOT NULL,
+            Signature  TEXT    NOT NULL
+        );
+        """;
+
+    /// <summary>
+    /// v8 → v9: мастера — справочник и мастер в отметке предпроверки.
+    /// </summary>
+    /// <remarks>
+    /// Только добавления: два столбца с пустым значением по умолчанию и новая
+    /// таблица. Существующие отметки остаются «без мастера» — так они и подписаны.
+    /// 🔴 Литерал заморожен в форме версии 9.
+    /// </remarks>
+    private const string MigrateV8ToV9Sql = """
+        ALTER TABLE Precheck ADD COLUMN MasterId   TEXT NOT NULL DEFAULT '';
+        ALTER TABLE Precheck ADD COLUMN MasterName TEXT NOT NULL DEFAULT '';
+
+        CREATE TABLE IF NOT EXISTS Master (
+            Id         TEXT    PRIMARY KEY,
+            Code       TEXT    NOT NULL,
+            Name       TEXT    NOT NULL,
+            IsActive   INTEGER NOT NULL,
+            ChangedUtc TEXT    NOT NULL,
+            ChangedBy  TEXT    NOT NULL,
+            Signature  TEXT    NOT NULL
+        );
+
+        PRAGMA user_version = 9;
         """;
 
     /// <summary>
@@ -90,7 +127,8 @@ public sealed partial class SqliteCalibrationStore
 
     private const string PrecheckColumns = """
         Id, OriginNode, OriginSeq, BoardUid, Source, DeviceId, ReferenceId, ReferenceHash,
-        Firmware, BoardType, Verdict, Detail, CheckedUtc, ReceivedUtc, Signature
+        Firmware, BoardType, Verdict, Detail, CheckedUtc, ReceivedUtc, Signature,
+        MasterId, MasterName
         """;
 
     /// <summary>Ключ этой станции в сети отметок; создаётся при первом обращении.</summary>
@@ -443,7 +481,8 @@ public sealed partial class SqliteCalibrationStore
         $"""
         INSERT INTO Precheck ({PrecheckColumns})
         VALUES ($id, $node, $seq, $uid, $source, $device, $refId, $refHash,
-                $firmware, $boardType, $verdict, $detail, $checked, $received, $signature);
+                $firmware, $boardType, $verdict, $detail, $checked, $received, $signature,
+                $masterId, $masterName);
         """,
         ct,
         ("$id", record.Id.ToString("D", CultureInfo.InvariantCulture)),
@@ -460,7 +499,9 @@ public sealed partial class SqliteCalibrationStore
         ("$detail", record.Detail),
         ("$checked", FormatUtc(record.CheckedUtc)),
         ("$received", FormatUtc(record.ReceivedUtc)),
-        ("$signature", record.Signature));
+        ("$signature", record.Signature),
+        ("$masterId", record.MasterId),
+        ("$masterName", record.MasterName));
 
     private static PrecheckRecord ReadPrecheck(SqliteDataReader reader) =>
         new(
@@ -480,5 +521,7 @@ public sealed partial class SqliteCalibrationStore
             OriginNode = reader.GetString(1),
             OriginSeq = reader.GetInt64(2),
             ReceivedUtc = ParseUtc(reader.GetString(13)),
+            MasterId = reader.GetString(15),
+            MasterName = reader.GetString(16),
         };
 }

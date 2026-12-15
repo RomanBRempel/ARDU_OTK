@@ -317,6 +317,77 @@ public sealed class StationSyncTests : IDisposable
         Assert.Equal("peer-node", received?.OriginNode);
     }
 
+    [Fact]
+    public async Task Service_exchanges_masters_directory_with_peer()
+    {
+        var store = await StoreAsync("masters");
+        var code = NetworkSeal.GenerateCode();
+        var key = PrecheckSignature.DeriveKey(code)!;
+        var tag = PrecheckSync.NetworkTag(key);
+        await store.SetNetworkCodeAsync(code);
+        await store.SetSyncEnabledAsync(true);
+        var own = await store.SaveMasterAsync(Guid.Empty, "1", "Иванов", true, key);
+        var theirs = new MasterRecord(Guid.NewGuid(), "2", "Петров", true, DateTimeOffset.UtcNow, "peer-node", string.Empty).Sign(key);
+        var forged = new MasterRecord(Guid.NewGuid(), "3", "Чужой", true, DateTimeOffset.UtcNow, "peer-node", "AAAA");
+
+        var (beaconPort, syncPort) = FreePorts();
+        var changed = 0;
+        await using var service = new StationSyncService(store, () => { }, beaconPort, syncPort);
+        service.MastersChanged += (_, _) => Interlocked.Increment(ref changed);
+        service.Start();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (service.State != SyncState.Running && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+
+        var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            var line = new LineChannelForTests(stream);
+            var request = await line.ReadAsync();
+            await line.WriteAsync(new JsonObject
+            {
+                ["op"] = "sync",
+                ["node"] = "peer-node",
+                ["vector"] = new JsonObject(),
+                ["records"] = new JsonArray(),
+                ["more"] = false,
+                ["masters"] = new JsonArray(theirs.ToJson(), forged.ToJson()),
+            });
+            await line.ReadAsync();
+            await line.WriteAsync(new JsonObject { ["ok"] = true });
+            return request;
+        });
+
+        using (var udp = new UdpClient())
+        {
+            var bytes = Encoding.UTF8.GetBytes(PrecheckSync.Beacon(tag, "peer-node", port, "DIFFERENT").ToJsonString());
+            await udp.SendAsync(bytes, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, beaconPort));
+        }
+
+        var request = await server.WaitAsync(TimeSpan.FromSeconds(15));
+        listener.Stop();
+
+        var sent = Assert.Single(request["masters"]!.AsArray());
+        Assert.Equal(own.Id, MasterRecord.FromJson(sent)!.Id);
+
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        IReadOnlyList<MasterRecord> masters = [];
+        while (masters.Count < 2 && DateTime.UtcNow < deadline)
+        {
+            masters = await store.ListMastersAsync();
+            await Task.Delay(50);
+        }
+
+        Assert.Equal(["Иванов", "Петров"], masters.Select(m => m.Name).ToArray());
+        Assert.True(changed > 0);
+    }
+
     /// <summary>
     /// Свободные порты: штатные 47820/47821 может держать ARDU_OTK, запущенный
     /// на той же машине с включённым обменом.

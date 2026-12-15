@@ -202,6 +202,10 @@ void OtkWifi::sendProbe() {
     doc["tag"] = tag_;
     doc["mac"] = otk::deviceMac();
     doc["name"] = store_->name();
+    if (store_->masterId().length() > 0) {
+        doc["masterId"] = store_->masterId();
+        doc["masterName"] = store_->masterName();
+    }
     doc["fw"] = TESTER_FW_VERSION;
     doc["ctl"] = OtkRemote::kPort;
     doc["queue"] = static_cast<uint32_t>(queue_);

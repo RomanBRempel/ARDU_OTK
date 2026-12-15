@@ -29,6 +29,13 @@ public static class PrecheckSignature
     /// <summary>Первая строка канонической формы — версия формата подписи.</summary>
     public const string FormatTag = "ardu-otk-precheck/1";
 
+    /// <summary>
+    /// Формат отметки с мастером: после времени проверки — ключ и ФИО мастера.
+    /// Отметки без мастера по-прежнему в формате <see cref="FormatTag"/>: так
+    /// подписаны все старые записи и отметки прежних прошивок тестера.
+    /// </summary>
+    public const string FormatTagWithMaster = "ardu-otk-precheck/2";
+
     /// <summary>Формат времени в канонической форме: UTC, миллисекунды, фиксированная ширина.</summary>
     public const string TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
 
@@ -55,9 +62,10 @@ public static class PrecheckSignature
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        var fields = new[]
+        var withMaster = record.MasterId.Length > 0;
+        var fields = new List<string>
         {
-            FormatTag,
+            withMaster ? FormatTagWithMaster : FormatTag,
             record.Id.ToString("D", CultureInfo.InvariantCulture),
             record.BoardUid,
             record.Source,
@@ -69,6 +77,12 @@ public static class PrecheckSignature
             record.Verdict,
             record.CheckedUtc.UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture),
         };
+
+        if (withMaster)
+        {
+            fields.Add(record.MasterId);
+            fields.Add(record.MasterName);
+        }
 
         foreach (var field in fields)
         {

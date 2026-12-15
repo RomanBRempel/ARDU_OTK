@@ -70,6 +70,15 @@ public sealed record PrecheckRecord(
     /// <summary>Когда запись принята станцией-источником.</summary>
     public DateTimeOffset ReceivedUtc { get; init; }
 
+    /// <summary>
+    /// Мастер, за которым был закреплён тестер в момент проверки
+    /// (<see cref="MasterRecord.Id"/>); пусто — не закреплён. Входит в подпись.
+    /// </summary>
+    public string MasterId { get; init; } = string.Empty;
+
+    /// <summary>ФИО мастера на момент проверки: справочник потом могут поправить. Входит в подпись.</summary>
+    public string MasterName { get; init; } = string.Empty;
+
     public bool IsPass => Verdict == PrecheckVerdicts.Pass;
 
     public bool IsSigned => Signature.Length > 0;

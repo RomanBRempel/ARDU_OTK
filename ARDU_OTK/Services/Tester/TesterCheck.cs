@@ -11,8 +11,32 @@ namespace ARDU_OTK.Services.Tester;
 /// <param name="Text">Причина словами для оператора.</param>
 /// <param name="Bad">Борт не годен или тестер его не видит.</param>
 /// <param name="Led">Цвет индикатора тестера словами; пусто — прошивка цвет не сообщает.</param>
-public sealed record TesterCheck(string Text, bool Bad, string Led = "")
+/// <param name="LedCode">Код сигнала из прошивки (<c>red_slow</c>, <c>magenta</c>…); пусто — не сообщает.</param>
+public sealed record TesterCheck(string Text, bool Bad, string Led = "", string LedCode = "")
 {
+    /// <summary>Сигнал индикатора тестера: доли яркости R, G, B (0..4) и мигание.</summary>
+    /// <remarks>
+    /// 🔴 Копия таблицы <c>ledSignal</c> из прошивки (precheck.cpp) и частот мигания
+    /// из <c>StatusDisplay::updateLeds</c>: медленно — 500 мс горит / 500 мс нет,
+    /// часто — по 120 мс. Станция рисует индикатор так же, как он горит на тестере.
+    /// </remarks>
+    public static LedLook? Look(string code) => code switch
+    {
+        "red_slow" => new(4, 0, 0, LedBlink.Slow),
+        "red" => new(4, 0, 0, LedBlink.Steady),
+        "red_fast" => new(4, 0, 0, LedBlink.Fast),
+        "white" => new(3, 3, 3, LedBlink.Steady),
+        "white_slow" => new(3, 3, 3, LedBlink.Slow),
+        "yellow_slow" => new(4, 4, 0, LedBlink.Slow),
+        "blue" => new(0, 0, 4, LedBlink.Steady),
+        "cyan_slow" => new(0, 4, 4, LedBlink.Slow),
+        "cyan_fast" => new(0, 4, 4, LedBlink.Fast),
+        "magenta" => new(4, 0, 4, LedBlink.Steady),
+        "orange" => new(4, 1, 0, LedBlink.Steady),
+        "green" => new(0, 4, 0, LedBlink.Steady),
+        _ => null,
+    };
+
     /// <summary>Разбирает поле <c>check</c> из ответа <c>hello</c> или сигнала тестера; <c>null</c> — старая прошивка.</summary>
     public static TesterCheck? Parse(JsonNode? node)
     {
@@ -80,7 +104,7 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "")
             text += string.Create(CultureInfo.CurrentCulture, $"; не отправлено полётнику: {txDropped}");
         }
 
-        return text.Length == 0 ? null : new TesterCheck(text, bad, led);
+        return text.Length == 0 ? null : new TesterCheck(text, bad, led, led.Length > 0 ? Str(check, "led") : string.Empty);
     }
 
     /// <summary>
@@ -109,4 +133,24 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "")
 
     private static int Int(JsonObject o, string name) =>
         o[name] is JsonValue v && v.TryGetValue<int>(out var i) ? i : 0;
+}
+
+/// <summary>Как мигает индикатор тестера.</summary>
+public enum LedBlink
+{
+    Steady,
+    Slow,
+    Fast,
+}
+
+/// <summary>Сигнал индикатора: доли яркости каналов 0..4, как в прошивке.</summary>
+public sealed record LedLook(byte R, byte G, byte B, LedBlink Blink)
+{
+    /// <summary>Горит ли индикатор в момент <paramref name="ms"/> — та же формула, что в прошивке.</summary>
+    public bool IsOn(long ms) => Blink switch
+    {
+        LedBlink.Slow => ms % 1000 < 500,
+        LedBlink.Fast => ms / 120 % 2 == 0,
+        _ => true,
+    };
 }

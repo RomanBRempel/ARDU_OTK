@@ -46,6 +46,8 @@ bool OtkStore::begin() {
     transport_ = prefs.getString("transport", "usb");
     ssid_ = prefs.getString("ssid", "");
     name_ = prefs.getString("name", "");
+    master_id_ = prefs.getString("mid", "");
+    master_name_ = prefs.getString("mname", "");
     wifi_password_ = prefs.getString("wpass", "");
     trial_ = prefs.isKey("ssid_old");
     prefs.end();
@@ -286,6 +288,24 @@ bool OtkStore::revertWifiTrial() {
     return ok;
 }
 
+bool OtkStore::setMaster(const char *id, const char *name) {
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    bool ok = true;
+    if (id && *id) {
+        ok = prefs.putString("mid", id) > 0 && prefs.putString("mname", name ? name : "") > 0;
+    } else {
+        prefs.remove("mid");
+        prefs.remove("mname");
+    }
+    prefs.end();
+    if (ok) {
+        master_id_ = (id && *id) ? id : "";
+        master_name_ = (id && *id && name) ? name : "";
+    }
+    return ok;
+}
+
 bool OtkStore::setName(const char *name) {
     Preferences prefs;
     prefs.begin(kNvs, false);
@@ -339,6 +359,10 @@ bool OtkStore::enqueue(QueuedRecord &rec) {
     doc["boardType"] = rec.boardType;
     doc["verdict"] = rec.verdict;
     doc["detail"] = rec.detail;
+    if (rec.masterId.length() > 0) {
+        doc["masterId"] = rec.masterId;
+        doc["masterName"] = rec.masterName;
+    }
     doc["bootId"] = rec.bootId;
     doc["uptimeMs"] = rec.uptimeMs;
     doc["unixMs"] = rec.unixMs;
@@ -379,6 +403,8 @@ bool OtkStore::readRecord(File &f, QueuedRecord &rec) {
     rec.boardType = doc["boardType"].as<String>();
     rec.verdict = doc["verdict"].as<String>();
     rec.detail = doc["detail"].as<String>();
+    rec.masterId = doc["masterId"] | "";
+    rec.masterName = doc["masterName"] | "";
     rec.bootId = doc["bootId"] | 0u;
     rec.uptimeMs = doc["uptimeMs"] | 0u;
     rec.unixMs = doc["unixMs"] | static_cast<uint64_t>(0);

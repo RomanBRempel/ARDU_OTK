@@ -27,11 +27,28 @@
                     Style="{StaticResource AppCaptionTextStyle}"
                     Text="{x:Bind Details, Mode=OneWay}"
                     TextWrapping="Wrap" />
-                <TextBlock
-                    Style="{StaticResource AppCaptionTextStyle}"
-                    Text="{x:Bind Check, Mode=OneWay}"
-                    TextWrapping="Wrap"
-                    Visibility="{x:Bind CheckVisibility, Mode=OneWay}" />
+                <!--  Индикатор тестера: тот же цвет и то же мигание, что у его светодиода.  -->
+                <Grid ColumnSpacing="8" Visibility="{x:Bind CheckVisibility, Mode=OneWay}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse
+                        Width="12"
+                        Height="12"
+                        Margin="0,3,0,0"
+                        VerticalAlignment="Top"
+                        Fill="{x:Bind LedBrush, Mode=OneWay}"
+                        Opacity="{x:Bind LedOpacity, Mode=OneWay}"
+                        Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        StrokeThickness="1"
+                        Visibility="{x:Bind LedVisibility, Mode=OneWay}" />
+                    <TextBlock
+                        Grid.Column="1"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text="{x:Bind Check, Mode=OneWay}"
+                        TextWrapping="Wrap" />
+                </Grid>
                 <TextBlock
                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                     Style="{StaticResource AppCaptionTextStyle}"
@@ -162,6 +179,11 @@
                             MinWidth="320"
                             Header="Эталон" />
 
+                        <ComboBox
+                            x:Name="MasterBox"
+                            MinWidth="320"
+                            Header="Мастер — впишется в каждую отметку тестера" />
+
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <ComboBox
                                 x:Name="TransportBox"
@@ -224,6 +246,55 @@
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             Style="{StaticResource AppCaptionTextStyle}"
                             TextWrapping="Wrap" />
+
+                        <!--  Справочник мастеров: общий для всех станций сети, ведут администратор и контролёр.  -->
+                        <Expander
+                            x:Name="MastersExpander"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch"
+                            Header="Справочник мастеров">
+                            <StackPanel Spacing="8">
+                                <ListView
+                                    x:Name="MastersList"
+                                    MaxHeight="200"
+                                    SelectionChanged="OnMasterSelected"
+                                    SelectionMode="Single" />
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <TextBox
+                                        x:Name="MasterNameBox"
+                                        MinWidth="240"
+                                        Header="ФИО"
+                                        MaxLength="64" />
+                                    <TextBox
+                                        x:Name="MasterCodeBox"
+                                        MinWidth="120"
+                                        Header="Табельный №"
+                                        MaxLength="32" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <Button
+                                        x:Name="MasterAddButton"
+                                        Click="OnMasterAddClick"
+                                        Content="Добавить" />
+                                    <Button
+                                        x:Name="MasterSaveButton"
+                                        Click="OnMasterSaveClick"
+                                        Content="Сохранить"
+                                        IsEnabled="False" />
+                                    <Button
+                                        x:Name="MasterToggleButton"
+                                        Click="OnMasterToggleClick"
+                                        Content="Выключить"
+                                        IsEnabled="False" />
+                                </StackPanel>
+                                <TextBlock
+                                    x:Name="MastersHint"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Style="{StaticResource AppCaptionTextStyle}"
+                                    Text="Мастер не удаляется, а выключается: на него ссылаются отметки. Справочник общий для всех станций сети."
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
                 </Border>
 

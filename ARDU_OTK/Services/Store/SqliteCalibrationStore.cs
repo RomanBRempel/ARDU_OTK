@@ -60,7 +60,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// пользователи сети (<c>NetworkUser</c>). v8 добавила отметки предпроверки
     /// бортов по UID платы (<c>Precheck</c>).
     /// </remarks>
-    public const int SchemaVersion = 8;
+    public const int SchemaVersion = 9;
 
     // Формат меток времени: UTC, фиксированная ширина. Такой текст сравнивается
     // и сортируется лексикографически ровно как хронологически — на этом держатся
@@ -72,7 +72,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string VerdictAborted = "aborted";
 
     /// <summary>Литерал версии схемы. Обязан совпадать с <see cref="SchemaVersion"/>: PRAGMA не принимает параметр.</summary>
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 8;";
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 9;";
 
     /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
@@ -1747,6 +1747,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             5 => MigrateV5ToV6Sql,
             6 => MigrateV6ToV7Sql,
             7 => MigrateV7ToV8Sql,
+            8 => MigrateV8ToV9Sql,
             _ => throw new CalibrationStoreException(
                 $"Миграция схемы с версии {fromVersion} не реализована в этой сборке. " +
                 "Хранилище оставлено на последней исправной версии."),

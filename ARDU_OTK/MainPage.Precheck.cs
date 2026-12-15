@@ -89,7 +89,9 @@ public sealed partial class MainPage
         }
 
         var when = record.CheckedUtc.ToLocalTime().ToString("dd.MM HH:mm", CultureInfo.CurrentCulture);
-        var who = record.Source == PrecheckSources.Esp32 ? "тестер" : "станция";
+        var who = record.Source == PrecheckSources.Esp32
+            ? (record.MasterName.Length > 0 ? "тестер · " + record.MasterName : "тестер")
+            : "станция";
         var sameReference = _selectedReference is { } reference
             && string.Equals(record.ReferenceHash, reference.ParamHash, StringComparison.Ordinal);
 
@@ -123,6 +125,10 @@ public sealed partial class MainPage
         sb.Append(" · ").Append(record.CheckedUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture));
         sb.AppendLine();
         sb.Append(record.Source == PrecheckSources.Esp32 ? "Тестер " : "Станция ").AppendLine(record.DeviceId);
+        if (record.MasterName.Length > 0)
+        {
+            sb.Append("Мастер: ").AppendLine(record.MasterName);
+        }
         if (record.Firmware.Length > 0)
         {
             sb.Append("Прошивка: ").AppendLine(record.Firmware);

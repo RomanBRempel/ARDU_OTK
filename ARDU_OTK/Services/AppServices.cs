@@ -42,6 +42,7 @@ public sealed class AppServices
         Network = new NetworkService(Store);
         Tester = new Tester.TesterService(Store, Paths.DataRoot);
         Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
+        Sync.MastersChanged += (_, _) => MastersChanged?.Invoke(this, EventArgs.Empty);
 
         // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.
         PrecheckChanged += (_, _) => Sync.Nudge();
@@ -302,6 +303,26 @@ public sealed class AppServices
     /// <inheritdoc cref="InitializeAsync"/>
     public Task<IReadOnlyList<CalibrationReference>> LoadReferencesAsync() =>
         Task.Run(() => Store.ListReferencesAsync());
+
+    /// <summary>Справочник мастеров изменился: здесь или пришёл с соседней станции.</summary>
+    public event EventHandler? MastersChanged;
+
+    public Task<IReadOnlyList<MasterRecord>> LoadMastersAsync() =>
+        Task.Run(() => Store.ListMastersAsync());
+
+    /// <summary>
+    /// Заводит мастера (<paramref name="id"/> = <see cref="Guid.Empty"/>) или правит
+    /// существующего. Редакция подписывается ключом сети и расходится по станциям.
+    /// </summary>
+    public async Task<MasterRecord> SaveMasterAsync(Guid id, string code, string name, bool isActive, CancellationToken ct = default)
+    {
+        var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
+        var key = PrecheckSignature.DeriveKey(network.NetworkCode);
+        var saved = await Task.Run(() => Store.SaveMasterAsync(id, code, name, isActive, key, ct), ct).ConfigureAwait(false);
+        MastersChanged?.Invoke(this, EventArgs.Empty);
+        Sync.Nudge();
+        return saved;
+    }
 
     /// <inheritdoc cref="InitializeAsync"/>
     /// <remarks>

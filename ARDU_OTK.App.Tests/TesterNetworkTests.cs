@@ -117,6 +117,42 @@ public sealed class TesterNetworkTests : IDisposable
         Assert.Equal(names.Count, names.Distinct(StringComparer.Ordinal).Count());
     }
 
+    /// <summary>
+    /// Индикатор на станции рисуется по копии таблицы ledSignal из прошивки —
+    /// тест читает таблицу из исходника прошивки, чтобы копии не разошлись.
+    /// </summary>
+    [Fact]
+    public void Station_led_matches_firmware_signal_table()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "firmware", "esp32-tester", "src", "precheck.cpp")))
+        {
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(dir);
+        var source = File.ReadAllText(Path.Combine(dir!.FullName, "firmware", "esp32-tester", "src", "precheck.cpp"));
+        var matches = System.Text.RegularExpressions.Regex.Matches(
+            source, """\{"(\w+)",\s*(\d),\s*(\d),\s*(\d),\s*LedBlink::(\w+)\}""");
+
+        Assert.NotEmpty(matches);
+        foreach (System.Text.RegularExpressions.Match m in matches)
+        {
+            var look = TesterCheck.Look(m.Groups[1].Value);
+            Assert.NotNull(look);
+            Assert.Equal(byte.Parse(m.Groups[2].Value), look!.R);
+            Assert.Equal(byte.Parse(m.Groups[3].Value), look.G);
+            Assert.Equal(byte.Parse(m.Groups[4].Value), look.B);
+            var blink = m.Groups[5].Value switch { "SLOW" => LedBlink.Slow, "FAST" => LedBlink.Fast, _ => LedBlink.Steady };
+            Assert.Equal(blink, look.Blink);
+        }
+
+        Assert.True(TesterCheck.Look("red_slow")!.IsOn(100));
+        Assert.False(TesterCheck.Look("red_slow")!.IsOn(600));
+        Assert.False(TesterCheck.Look("red_fast")!.IsOn(130));
+        Assert.True(TesterCheck.Look("green")!.IsOn(600));
+    }
+
     [Fact]
     public void Check_text_carries_the_cause()
     {
@@ -175,6 +211,7 @@ public sealed class TesterNetworkTests : IDisposable
         Assert.Equal(2, tester.Queue);
         Assert.True(tester.Online);
         Assert.Equal("красный, мигает медленно", tester.Check?.Led);
+        Assert.Equal("red_slow", tester.Check?.LedCode);
 
         // Сигнал тестера чужой сети в список не попадает.
         probe["tag"] = "0000000000000000";

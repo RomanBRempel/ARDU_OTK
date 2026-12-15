@@ -24,7 +24,9 @@ public sealed record TesterInfo(
     TesterReferenceInfo? Reference,
     string Ssid = "",
     string Name = "",
-    TesterCheck? Check = null)
+    TesterCheck? Check = null,
+    string MasterId = "",
+    string MasterName = "")
 {
     /// <summary>Как тестер показывать: имя, а без него — MAC.</summary>
     public string DisplayName => Name.Length > 0 ? Name : Mac;
@@ -74,8 +76,24 @@ public sealed class TesterClient
             reference,
             Str(r, "ssid"),
             Str(r, "name"),
-            TesterCheck.Parse(r["check"]));
+            TesterCheck.Parse(r["check"]),
+            r["master"] is JsonObject m ? Str(m, "id") : string.Empty,
+            r["master"] is JsonObject n ? Str(n, "name") : string.Empty);
     }
+
+    /// <summary>
+    /// Закрепляет тестер за мастером: тот впишется в каждую следующую отметку.
+    /// <c>null</c> — открепить.
+    /// </summary>
+    public Task SetMasterAsync(MasterRecord? master, CancellationToken ct = default) =>
+        _link.RequestAsync(
+            new JsonObject
+            {
+                ["cmd"] = "master",
+                ["id"] = master?.Id.ToString("D", CultureInfo.InvariantCulture) ?? string.Empty,
+                ["name"] = master?.Name ?? string.Empty,
+            },
+            ct: ct);
 
     /// <summary>Имя тестера; пустое — показывать MAC.</summary>
     public Task SetNameAsync(string name, CancellationToken ct = default)
@@ -245,7 +263,11 @@ public sealed class TesterClient
                     PrecheckSignature.TimestampFormat,
                     CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal),
-                Str(o, "signature"));
+                Str(o, "signature"))
+            {
+                MasterId = Str(o, "masterId"),
+                MasterName = Str(o, "masterName"),
+            };
         }
         catch (FormatException ex)
         {

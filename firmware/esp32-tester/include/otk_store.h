@@ -26,6 +26,8 @@ struct QueuedRecord {
     String boardType;
     String verdict;
     String detail;
+    String masterId;   // мастер тестера в момент проверки; пусто — не закреплён
+    String masterName;
     uint32_t bootId = 0;
     uint32_t uptimeMs = 0;
     uint64_t unixMs = 0; // 0 — в момент проверки время не было известно
@@ -70,6 +72,10 @@ public:
     /// Имя тестера, данное станцией; пусто — показывается MAC.
     const String &name() const { return name_; }
     bool setName(const char *name);
+    /// Мастер, за которым закреплён тестер; пусто — не закреплён. Вписывается в отметки.
+    const String &masterId() const { return master_id_; }
+    const String &masterName() const { return master_name_; }
+    bool setMaster(const char *id, const char *name);
     const String &wifiPassword() const { return wifi_password_; }
 
     // --- Время ---
@@ -106,6 +112,8 @@ private:
     String transport_ = "usb";
     String ssid_;
     String name_;
+    String master_id_;
+    String master_name_;
     String wifi_password_;
     bool trial_ = false;
 

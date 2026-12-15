@@ -38,7 +38,9 @@ public sealed record NetworkTester(
     string? ReferenceId,
     string? ReferenceName,
     DateTimeOffset LastSeenUtc,
-    ARDU_OTK.Services.Tester.TesterCheck? Check = null)
+    ARDU_OTK.Services.Tester.TesterCheck? Check = null,
+    string MasterId = "",
+    string MasterName = "")
 {
     /// <summary>Тестер пропал из сети: не слышно втрое дольше такта его сигналов.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(35);
@@ -113,6 +115,9 @@ public sealed class StationSyncService : IAsyncDisposable
     }
 
     /// <summary>Состояние или соседи изменились. Приходит из фонового потока.</summary>
+    /// <summary>Справочник мастеров пополнился с соседней станции. Приходит из фонового потока.</summary>
+    public event EventHandler? MastersChanged;
+
     public event EventHandler? StatusChanged;
 
     public SyncState State => _state;
@@ -159,7 +164,9 @@ public sealed class StationSyncService : IAsyncDisposable
 
                 if (_session is { } session)
                 {
-                    _digest = PrecheckSync.Digest(await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false));
+                    _digest = PrecheckSync.Digest(
+                        await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false),
+                        await _store.ListMastersAsync(ct).ConfigureAwait(false));
                     await SendBeaconAsync(session, null, reply: false).ConfigureAwait(false);
                     ScheduleSyncs(session);
                 }
@@ -440,7 +447,9 @@ public sealed class StationSyncService : IAsyncDisposable
             Str(message, "refId") is { Length: > 0 } refId ? refId : null,
             Str(message, "refName") is { Length: > 0 } refName ? refName : null,
             DateTimeOffset.UtcNow,
-            ARDU_OTK.Services.Tester.TesterCheck.Parse(message["check"]));
+            ARDU_OTK.Services.Tester.TesterCheck.Parse(message["check"]),
+            Str(message, "masterId"),
+            Str(message, "masterName"));
 
         var changed = true;
         _testers.AddOrUpdate(
@@ -509,6 +518,40 @@ public sealed class StationSyncService : IAsyncDisposable
         });
     }
 
+    /// <summary>
+    /// Справочник мастеров для соседа — целиком: он маленький, а сравнить
+    /// редакции по одной дешевле, чем вести для него свой вектор.
+    /// </summary>
+    private async Task<JsonArray> MastersJsonAsync(CancellationToken ct)
+    {
+        var array = new JsonArray();
+        foreach (var master in await _store.ListMastersAsync(ct).ConfigureAwait(false))
+        {
+            if (master.IsSigned)
+            {
+                array.Add(master.ToJson());
+            }
+        }
+
+        return array;
+    }
+
+    /// <summary>Принимает редакции мастеров соседа: подписанные сетью и более новые.</summary>
+    private async Task AcceptMastersAsync(Session session, JsonArray? masters, CancellationToken ct)
+    {
+        if (masters is null || masters.Count == 0)
+        {
+            return;
+        }
+
+        var incoming = masters.Select(MasterRecord.FromJson).OfType<MasterRecord>().ToList();
+        if (await _store.MergeMastersAsync(incoming, session.Key, ct).ConfigureAwait(false) > 0)
+        {
+            MastersChanged?.Invoke(this, EventArgs.Empty);
+            Nudge();
+        }
+    }
+
     /// <summary>Один двусторонний обмен с соседом. <c>true</c> — остались записи на следующий раз.</summary>
     private async Task<bool> SyncWithAsync(Session session, PeerState peer)
     {
@@ -528,9 +571,11 @@ public sealed class StationSyncService : IAsyncDisposable
             ["tag"] = session.Tag,
             ["node"] = _node,
             ["vector"] = PrecheckSync.ToJson(mine),
+            ["masters"] = await MastersJsonAsync(ct).ConfigureAwait(false),
         }, ct).ConfigureAwait(false);
 
         var answer = await line.ReadAsync(ct).ConfigureAwait(false);
+        await AcceptMastersAsync(session, answer["masters"] as JsonArray, ct).ConfigureAwait(false);
         var theirs = PrecheckSync.ReadVector(answer["vector"]);
         var added = await AcceptReplicatedAsync(session, answer["records"] as JsonArray, ct).ConfigureAwait(false);
         var moreFromThem = answer["more"]?.GetValue<bool>() == true;
@@ -607,6 +652,7 @@ public sealed class StationSyncService : IAsyncDisposable
             case "sync":
             {
                 var theirs = PrecheckSync.ReadVector(request["vector"]);
+                await AcceptMastersAsync(session, request["masters"] as JsonArray, ct).ConfigureAwait(false);
                 var mine = await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false);
                 var (records, more) = await CollectMissingAsync(mine, theirs, ct).ConfigureAwait(false);
                 await line.WriteAsync(new JsonObject
@@ -616,6 +662,7 @@ public sealed class StationSyncService : IAsyncDisposable
                     ["vector"] = PrecheckSync.ToJson(mine),
                     ["records"] = records,
                     ["more"] = more,
+                    ["masters"] = await MastersJsonAsync(ct).ConfigureAwait(false),
                 }, ct).ConfigureAwait(false);
 
                 var incoming = await line.ReadAsync(ct).ConfigureAwait(false);

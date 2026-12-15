@@ -60,6 +60,9 @@ public sealed class NetworkService
     /// <summary>Вошёл администратор сети.</summary>
     public bool IsAdmin => Session?.Role == OtkRoles.Admin;
 
+    /// <summary>Справочник мастеров ведут администратор и контролёр.</summary>
+    public bool CanManageMasters => Session?.Role is OtkRoles.Admin or OtkRoles.Controller;
+
     /// <summary>Вход или выход пользователя.</summary>
     public event EventHandler? SessionChanged;
 

@@ -74,10 +74,18 @@ public sealed record TesterTarget
 /// <param name="Reference">Эталон.</param>
 /// <param name="Transport">Канал отметок.</param>
 /// <param name="Name">Имя; пустая строка — стереть.</param>
+/// <param name="Master">Мастер; <see cref="MasterAssignment.None"/> — открепить.</param>
 public sealed record TesterChanges(
     CalibrationReference? Reference = null,
     TesterTransport? Transport = null,
-    string? Name = null);
+    string? Name = null,
+    MasterAssignment? Master = null);
+
+/// <summary>За каким мастером закрепить тестер; <see cref="Master"/> = <c>null</c> — ни за каким.</summary>
+public sealed record MasterAssignment(MasterRecord? Master)
+{
+    public static MasterAssignment None { get; } = new((MasterRecord?)null);
+}
 
 /// <summary>Итог приёма отметок с тестера.</summary>
 /// <param name="Accepted">Принято новых.</param>
@@ -239,6 +247,11 @@ public sealed class TesterService
                 if (changes.Name is not null)
                 {
                     await client.SetNameAsync(changes.Name, c).ConfigureAwait(false);
+                }
+
+                if (changes.Master is not null)
+                {
+                    await client.SetMasterAsync(changes.Master.Master, c).ConfigureAwait(false);
                 }
 
                 if (changes.Transport is not null)
