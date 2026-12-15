@@ -55,15 +55,29 @@ void Precheck::reset() {
     list_requests_ = 0;
     fixes_.clear();
     fix_round_ = false;
+    fix_next_ = 0;
+    fixing_ = false;
 }
 
 void Precheck::fail(const char *message) {
     view_.phase = PrecheckPhase::ERROR;
+    error_ms_ = millis();
     strncpy(view_.message, message, sizeof(view_.message) - 1);
     view_.message[sizeof(view_.message) - 1] = '\0';
     board_.clear();
     board_.shrink_to_fit();
     Serial.printf("[PRECHECK] error: %s\n", message);
+}
+
+// Сверка прервана, потому что полётник перестал быть «ArduPilot на связи»:
+// в отметке и на станции — настоящая причина, а не всегда «обрыв связи».
+void Precheck::failOnStatus(CheckStatus status) {
+    switch (status) {
+        case CheckStatus::ERR_LINK_LOST:     fail("FC link lost"); break;
+        case CheckStatus::ERR_NOT_ARDUPILOT: fail("FC is not ArduPilot"); break;
+        case CheckStatus::WAIT_USB:          fail("FC unplugged"); break;
+        default:                             fail(ArduPilotChecker::statusName(status)); break;
+    }
 }
 
 void Precheck::update() {
@@ -74,13 +88,16 @@ void Precheck::update() {
     if (checker_->sessionId() != session_) {
         session_ = checker_->sessionId();
         reset();
-        link_retries_ = 0;
+        retries_ = 0;
     }
 
-    if (view_.phase == PrecheckPhase::ERROR && strcmp(view_.message, "FC link lost") == 0 &&
-        res.status == CheckStatus::ARDUPILOT_OK && link_retries_ < kLinkRetries) {
-        link_retries_++;
-        Serial.printf("[PRECHECK] FC link is back, restarting check (%u/%u)\n", link_retries_, kLinkRetries);
+    // Ошибка сверки — не приговор до переподключения борта: когда полётник
+    // на связи, сверка начинается заново через kRetryDelayMs, не больше
+    // kRetries раз за подключение. Причина последней ошибки остаётся в журнале.
+    if (view_.phase == PrecheckPhase::ERROR && res.status == CheckStatus::ARDUPILOT_OK &&
+        retries_ < kRetries && now - error_ms_ >= kRetryDelayMs) {
+        retries_++;
+        Serial.printf("[PRECHECK] retrying after \"%s\" (%u/%u)\n", view_.message, retries_, kRetries);
         reset();
     }
 
@@ -98,7 +115,7 @@ void Precheck::update() {
 
         case PrecheckPhase::WAIT_VERSION:
             if (res.status != CheckStatus::ARDUPILOT_OK) {
-                fail("FC link lost");
+                failOnStatus(res.status);
                 return;
             }
             if (res.has_version) {
@@ -117,7 +134,17 @@ void Precheck::update() {
 
         case PrecheckPhase::READING:
             if (res.status != CheckStatus::ARDUPILOT_OK) {
-                fail("FC link lost");
+                failOnStatus(res.status);
+                return;
+            }
+            if (fixing_) {
+                if (!writeNextFix(now)) {
+                    return;
+                }
+                fixing_ = false;
+                phase_started_ms_ = now;
+                last_rx_ms_ = now;
+                requestList();
                 return;
             }
             if (now - phase_started_ms_ >= PRECHECK_READ_TIMEOUT_MS) {
@@ -199,15 +226,28 @@ void Precheck::requestList() {
     Serial.printf("[PRECHECK] PARAM_REQUEST_LIST (#%u)\n", list_requests_);
 }
 
-bool Precheck::writeFixes() {
+// Одно исправление за вызов, не чаще kFixIntervalMs: борт пишет каждый
+// параметр во флеш. Пауза — между тактами задачи, а не delay() под
+// блокировкой: разбор MAVLink всё это время идёт. true — всё отправлено.
+bool Precheck::writeNextFix(uint32_t now) {
+    if (fix_next_ >= fixes_.size()) {
+        return true;
+    }
+    if (fix_next_ > 0 && now - last_fix_ms_ < kFixIntervalMs) {
+        return false;
+    }
+
     const FcCheckResult &res = checker_->result();
-    for (const Fix &fix : fixes_) {
-        mavlink_message_t msg;
-        mavlink_msg_param_set_pack(TESTER_MAVLINK_SYSID, TESTER_MAVLINK_COMPID, &msg, res.sysid, res.compid,
-                                   fix.name, fix.value, fix.type);
-        checker_->send(*usb_, msg);
-        // Борт пишет каждый параметр во флеш: без паузы очередь CDC переполняется.
-        delay(15);
+    const Fix &fix = fixes_[fix_next_];
+    mavlink_message_t msg;
+    mavlink_msg_param_set_pack(TESTER_MAVLINK_SYSID, TESTER_MAVLINK_COMPID, &msg, res.sysid, res.compid,
+                               fix.name, fix.value, fix.type);
+    checker_->send(*usb_, msg);
+    last_fix_ms_ = now;
+    fix_next_++;
+
+    if (fix_next_ < fixes_.size()) {
+        return false;
     }
     Serial.printf("[PRECHECK] wrote %u reference values to the board, re-reading\n",
                   static_cast<unsigned>(fixes_.size()));
@@ -396,7 +436,9 @@ void Precheck::evaluate() {
     // будет по итогу второй сверки. На взведённом борту параметры не трогаем.
     if (!fix_round_ && !fixes_.empty()) {
         fix_round_ = true;
-        if (!res.armed && writeFixes()) {
+        if (!res.armed) {
+            // Запись и перечитывание — в фазе READING (update): исправления
+            // уходят по одному за такт, затем таблица запрашивается заново.
             board_.clear();
             board_.shrink_to_fit();
             view_ = PrecheckView{};
@@ -405,9 +447,8 @@ void Precheck::evaluate() {
             received_at_last_round_ = 0;
             idle_rounds_ = 0;
             list_requests_ = 0;
-            phase_started_ms_ = millis();
-            last_rx_ms_ = phase_started_ms_;
-            requestList();
+            fix_next_ = 0;
+            fixing_ = true;
             return;
         }
         fixes_.clear();
@@ -531,7 +572,10 @@ void Precheck::describe(JsonObject out) const {
     if (usb_->dropped() > 0) {
         out["usbDropped"] = usb_->dropped();
     }
-    if (link_retries_ > 0) {
-        out["linkRetries"] = link_retries_;
+    if (usb_->txDropped() > 0) {
+        out["usbTxDropped"] = usb_->txDropped();
+    }
+    if (retries_ > 0) {
+        out["retries"] = retries_;
     }
 }

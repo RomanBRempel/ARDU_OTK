@@ -124,9 +124,10 @@ public sealed class TesterNetworkTests : IDisposable
         Assert.Contains("no UID", TesterCheck.Parse(JsonNode.Parse("""{"fc":"ARDUPILOT_OK","phase":"error","message":"no UID"}"""))!.Text, StringComparison.Ordinal);
         Assert.Null(TesterCheck.Parse(null));
 
-        var lost = TesterCheck.Parse(JsonNode.Parse("""{"fc":"ARDUPILOT_OK","phase":"error","message":"FC link lost","usbDropped":5120,"linkRetries":3,"led":"orange"}"""))!.Text;
+        var lost = TesterCheck.Parse(JsonNode.Parse("""{"fc":"ARDUPILOT_OK","phase":"error","message":"FC link lost","usbDropped":5120,"usbTxDropped":7,"retries":3,"led":"orange"}"""))!.Text;
         Assert.Contains("5120", lost, StringComparison.Ordinal);
-        Assert.Contains("перезапущена", lost, StringComparison.Ordinal);
+        Assert.Contains("повторена", lost, StringComparison.Ordinal);
+        Assert.Contains("не отправлено полётнику: 7", lost, StringComparison.Ordinal);
     }
 
     [Fact]

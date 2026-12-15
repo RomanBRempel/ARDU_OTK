@@ -47,6 +47,9 @@ public:
     /// режет кадры MAVLink, и тестер может принять её за обрыв связи.
     uint32_t dropped() const { return dropped_; }
 
+    /// Сообщений полётнику, не отправленных за kTxWaitMs: USB занят или завис.
+    uint32_t txDropped() const { return tx_dropped_; }
+
     /// Задача, которую будить, когда пришли байты: разбор MAVLink идёт по
     /// событию, а не опросом в цикле.
     void setRxNotify(TaskHandle_t task) { rx_notify_ = task; }
@@ -64,6 +67,7 @@ private:
 
     static constexpr size_t kRxRingSize = 16384;
     static constexpr size_t kTxBufSize = 512;
+    static constexpr uint32_t kTxWaitMs = 100;
     static constexpr size_t kCtrlBufSize = 64;
 
     static void usbLibTaskTrampoline(void *arg);
@@ -119,6 +123,7 @@ private:
     mutable portMUX_TYPE state_mux_ = portMUX_INITIALIZER_UNLOCKED;
     uint8_t rx_ring_[kRxRingSize] = {};
     volatile uint32_t dropped_ = 0;
+    volatile uint32_t tx_dropped_ = 0;
     TaskHandle_t rx_notify_ = nullptr;
     volatile size_t rx_head_ = 0;
     volatile size_t rx_tail_ = 0;

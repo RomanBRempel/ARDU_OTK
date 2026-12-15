@@ -147,6 +147,21 @@ void ArduPilotChecker::processByte(uint8_t c) {
                 break;
             }
 
+            // Периферия за полётником (радиомодем, OSD, камера, подвес) шлёт свой
+            // HEARTBEAT с MAV_AUTOPILOT_INVALID, и ArduPilot пересылает его в USB.
+            // Засчитанный как полётник, он на миг делал статус «не ArduPilot» —
+            // сверка обрывалась с «FC link lost», — а запросы параметров уходили
+            // по его sysid/compid. Засчитывается только автопилот.
+            if (hb.autopilot == MAV_AUTOPILOT_INVALID) {
+                break;
+            }
+
+            // Опознанный автопилот — тот, с кем работаем, пока длится подключение.
+            if (res_.status == CheckStatus::ARDUPILOT_OK &&
+                (msg.sysid != res_.sysid || msg.compid != res_.compid)) {
+                break;
+            }
+
             res_.sysid = msg.sysid;
             res_.compid = msg.compid;
             res_.mav_type = hb.type;

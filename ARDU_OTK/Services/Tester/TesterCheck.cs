@@ -64,15 +64,20 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "")
             text += string.Create(CultureInfo.CurrentCulture, $"; тестер записал из эталона: {fixedCount}");
         }
 
-        if (text.Length > 0 && Int(check, "linkRetries") is > 0 and var retries)
+        if (text.Length > 0 && Int(check, "retries") is > 0 and var retries)
         {
-            text += string.Create(CultureInfo.CurrentCulture, $"; сверка перезапущена после обрыва связи: {retries}");
+            text += string.Create(CultureInfo.CurrentCulture, $"; сверка повторена после ошибки: {retries}");
         }
 
         // Потеря байт USB режет кадры MAVLink — частая причина «обрыва связи».
         if (text.Length > 0 && Int(check, "usbDropped") is > 0 and var dropped)
         {
             text += string.Create(CultureInfo.CurrentCulture, $"; потеряно байт USB: {dropped}");
+        }
+
+        if (text.Length > 0 && Int(check, "usbTxDropped") is > 0 and var txDropped)
+        {
+            text += string.Create(CultureInfo.CurrentCulture, $"; не отправлено полётнику: {txDropped}");
         }
 
         return text.Length == 0 ? null : new TesterCheck(text, bad, led);

@@ -98,13 +98,27 @@ size_t UsbCdcHost::write(const uint8_t *data, size_t len) {
         return 0;
     }
 
-    portENTER_CRITICAL(&state_mux_);
-    if (tx_in_flight_) {
+    // Передача одна на устройство. Раньше занятая передача означала молчаливый
+    // сброс: из 20 повторных запросов параметров уходил один, из пачки
+    // исправлений — часть. Теперь запись ждёт окончания предыдущей (колбэк
+    // приходит из задачи клиента USB, у неё приоритет выше) — до kTxWaitMs.
+    const uint32_t started = millis();
+    for (;;) {
+        portENTER_CRITICAL(&state_mux_);
+        const bool busy = tx_in_flight_;
+        if (!busy) {
+            tx_in_flight_ = true;
+        }
         portEXIT_CRITICAL(&state_mux_);
-        return 0;
+        if (!busy) {
+            break;
+        }
+        if (millis() - started >= kTxWaitMs || state_ != UsbCdcState::CDC_READY || need_close_) {
+            tx_dropped_ = tx_dropped_ + 1;
+            return 0;
+        }
+        vTaskDelay(1);
     }
-    tx_in_flight_ = true;
-    portEXIT_CRITICAL(&state_mux_);
 
     memcpy(tx_xfer_->data_buffer, data, len);
     tx_xfer_->device_handle = dev_hdl_;

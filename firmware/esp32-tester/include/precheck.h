@@ -74,9 +74,10 @@ private:
     void onMessage(const mavlink_message_t &msg);
     void reset();
     void fail(const char *message);
+    void failOnStatus(CheckStatus status);
     void requestList();
     void requestMissing();
-    bool writeFixes();
+    bool writeNextFix(uint32_t now);
     void evaluate();
     bool isControlled(const char *name) const;
 
@@ -105,9 +106,15 @@ private:
     std::vector<Fix> fixes_;
     bool fix_round_ = false;
 
-    // Короткий обрыв HEARTBEAT посреди сверки — не повод считать её проваленной
-    // до переподключения борта: сверка начинается заново, как только связь
-    // вернулась. Не больше kLinkRetries раз за подключение.
-    static constexpr uint8_t kLinkRetries = 3;
-    uint8_t link_retries_ = 0;
+    // Повтор сверки после ошибки, когда полётник на связи (update).
+    static constexpr uint8_t kRetries = 3;
+    static constexpr uint32_t kRetryDelayMs = 3000;
+    uint8_t retries_ = 0;
+    uint32_t error_ms_ = 0;
+
+    // Запись эталона в борт — по одному параметру за такт (writeNextFix).
+    static constexpr uint32_t kFixIntervalMs = 15;
+    size_t fix_next_ = 0;
+    uint32_t last_fix_ms_ = 0;
+    bool fixing_ = false;
 };
