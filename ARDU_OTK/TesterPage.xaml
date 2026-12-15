@@ -145,13 +145,15 @@
                 </Grid>
             </Border>
 
+            <!--  Настройки прокручиваются: на невысоком окне ничего не уходит за край.  -->
             <Grid Grid.Column="1" RowSpacing="12">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
+                    <RowDefinition Height="3*" />
+                    <RowDefinition Height="2*" MinHeight="120" />
                 </Grid.RowDefinitions>
 
                 <!--  Настройки относятся к выбранным в списке тестерам — заголовок называет их.  -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Border
                     Padding="16"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
@@ -179,22 +181,24 @@
                             MinWidth="320"
                             Header="Эталон" />
 
-                        <ComboBox
-                            x:Name="MasterBox"
-                            MinWidth="320"
-                            Header="Мастер — впишется в каждую отметку тестера" />
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <ComboBox
+                                x:Name="MasterBox"
+                                MinWidth="320"
+                                Header="Мастер — впишется в каждую отметку тестера" />
+                            <HyperlinkButton
+                                x:Name="MastersLink"
+                                VerticalAlignment="Bottom"
+                                Click="OnMastersLinkClick"
+                                Content="Справочник мастеров…" />
+                        </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <ComboBox
                                 x:Name="TransportBox"
                                 MinWidth="180"
                                 Header="Канал отметок"
-                                SelectedIndex="0"
-                                SelectionChanged="OnTransportChanged">
-                                <ComboBoxItem Content="не менять" Tag="" />
-                                <ComboBoxItem Content="USB" Tag="usb" />
-                                <ComboBoxItem Content="Wi‑Fi" Tag="wifi" />
-                            </ComboBox>
+                                SelectionChanged="OnTransportChanged" />
                             <TextBox
                                 x:Name="SsidBox"
                                 MinWidth="200"
@@ -246,57 +250,9 @@
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             Style="{StaticResource AppCaptionTextStyle}"
                             TextWrapping="Wrap" />
-
-                        <!--  Справочник мастеров: общий для всех станций сети, ведут администратор и контролёр.  -->
-                        <Expander
-                            x:Name="MastersExpander"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            Header="Справочник мастеров">
-                            <StackPanel Spacing="8">
-                                <ListView
-                                    x:Name="MastersList"
-                                    MaxHeight="200"
-                                    SelectionChanged="OnMasterSelected"
-                                    SelectionMode="Single" />
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <TextBox
-                                        x:Name="MasterNameBox"
-                                        MinWidth="240"
-                                        Header="ФИО"
-                                        MaxLength="64" />
-                                    <TextBox
-                                        x:Name="MasterCodeBox"
-                                        MinWidth="120"
-                                        Header="Табельный №"
-                                        MaxLength="32" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <Button
-                                        x:Name="MasterAddButton"
-                                        Click="OnMasterAddClick"
-                                        Content="Добавить" />
-                                    <Button
-                                        x:Name="MasterSaveButton"
-                                        Click="OnMasterSaveClick"
-                                        Content="Сохранить"
-                                        IsEnabled="False" />
-                                    <Button
-                                        x:Name="MasterToggleButton"
-                                        Click="OnMasterToggleClick"
-                                        Content="Выключить"
-                                        IsEnabled="False" />
-                                </StackPanel>
-                                <TextBlock
-                                    x:Name="MastersHint"
-                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                    Style="{StaticResource AppCaptionTextStyle}"
-                                    Text="Мастер не удаляется, а выключается: на него ссылаются отметки. Справочник общий для всех станций сети."
-                                    TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Expander>
                     </StackPanel>
                 </Border>
+                </ScrollViewer>
 
                 <!--  Журнал тестера на кабеле: строки, которые он пишет в тот же порт.  -->
                 <TextBox

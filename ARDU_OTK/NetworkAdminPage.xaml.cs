@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using ARDU_OTK.Services;
 using ARDU_OTK.Services.Network;
 using ARDU_OTK.Shared.Network;
+using ARDU_OTK.Shared.Precheck;
+using ARDU_OTK.Services.Store;
 using ARDU_OTK.Shared.Security;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -30,8 +32,19 @@ public sealed class NetworkUserRow
     public string Details { get; }
 }
 
+/// <summary>Строка справочника мастеров.</summary>
+public sealed class MasterRow
+{
+    public MasterRow(MasterRecord master) => Master = master;
+
+    public MasterRecord Master { get; }
+
+    public override string ToString() =>
+        Master.DisplayName + (Master.IsActive ? string.Empty : " — выключен");
+}
+
 /// <summary>
-/// Администрирование сети ОТК: пользователи, выпуск пакета, ключ подписи.
+/// Администрирование сети ОТК: пользователи, мастера, выпуск пакета, ключ подписи.
 /// </summary>
 /// <remarks>
 /// Страница открывается только администратору, но проверка роли — в
@@ -43,6 +56,7 @@ public sealed partial class NetworkAdminPage : Page
     private readonly NetworkService _network = AppServices.Instance.Network;
 
     private NetworkUser? _editing;
+    private MasterRecord? _editingMaster;
 
     public NetworkAdminPage()
     {
@@ -66,6 +80,7 @@ public sealed partial class NetworkAdminPage : Page
 
             var users = await _network.ListUsersAsync().ConfigureAwait(true);
             UsersList.ItemsSource = users.Select(static u => new NetworkUserRow(u)).ToList();
+            await ReloadMastersAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
         {
@@ -221,6 +236,60 @@ public sealed partial class NetworkAdminPage : Page
     /// <summary>Код группами по 4 — так его диктуют и вводят.</summary>
     private static string FormatCode(string code) =>
         string.Join('-', Enumerable.Range(0, code.Length / 4).Select(i => code.Substring(i * 4, 4)));
+
+    private async Task ReloadMastersAsync()
+    {
+        var masters = await AppServices.Instance.LoadMastersAsync().ConfigureAwait(true);
+        MastersList.ItemsSource = masters.Select(static m => new MasterRow(m)).ToList();
+    }
+
+    private void OnMasterSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (MastersList.SelectedItem is not MasterRow row)
+        {
+            return;
+        }
+
+        _editingMaster = row.Master;
+        MasterFormTitle.Text = row.Master.DisplayName;
+        MasterNameBox.Text = row.Master.Name;
+        MasterCodeBox.Text = row.Master.Code;
+        MasterActiveSwitch.IsOn = row.Master.IsActive;
+    }
+
+    private void OnNewMasterClick(object sender, RoutedEventArgs e)
+    {
+        _editingMaster = null;
+        MastersList.SelectedItem = null;
+        MasterFormTitle.Text = "Новый мастер";
+        MasterNameBox.Text = string.Empty;
+        MasterCodeBox.Text = string.Empty;
+        MasterActiveSwitch.IsOn = true;
+    }
+
+    private async void OnSaveMasterClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var saved = await AppServices.Instance.SaveMasterAsync(
+                _editingMaster?.Id ?? Guid.Empty,
+                MasterCodeBox.Text,
+                MasterNameBox.Text,
+                MasterActiveSwitch.IsOn).ConfigureAwait(true);
+            _editingMaster = saved;
+            MasterFormTitle.Text = saved.DisplayName;
+            await ReloadMastersAsync().ConfigureAwait(true);
+            Show(
+                saved.IsSigned
+                    ? $"Мастер «{saved.DisplayName}» сохранён. Справочник разойдётся по станциям сети."
+                    : $"Мастер «{saved.DisplayName}» сохранён только на этой станции: нет кода сети.",
+                InfoBarSeverity.Success);
+        }
+        catch (Exception ex) when (ex is CalibrationStoreException or UnauthorizedAccessException)
+        {
+            Show(ex.Message, InfoBarSeverity.Error);
+        }
+    }
 
     private void ClearForm()
     {

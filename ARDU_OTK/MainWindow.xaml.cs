@@ -36,6 +36,15 @@ public sealed partial class MainWindow : Window
     /// Переключает окно по сессии: без пользователя — экран входа и скрытое
     /// меню, с пользователем — рабочий экран и пункты по роли.
     /// </summary>
+    /// <summary>Открывает «Сеть» — администрирование: пользователи и мастера.</summary>
+    public void ShowNetworkAdmin()
+    {
+        if (AppServices.Instance.Network.IsAdmin)
+        {
+            RootNav.SelectedItem = NetworkItem;
+        }
+    }
+
     private void ApplySession()
     {
         var user = AppServices.Instance.Network.Session;

@@ -60,6 +60,19 @@ public sealed class TesterRow : INotifyPropertyChanged
 
     public string Firmware => _info?.Firmware ?? _network?.Firmware ?? string.Empty;
 
+    /// <summary>Ключ эталона на тестере (как <c>StationPrecheck.ReferenceKey</c>); пусто — не загружен.</summary>
+    public string ReferenceId => _info?.Reference?.Id ?? _network?.ReferenceId ?? string.Empty;
+
+    public string ReferenceName => _info?.Reference?.Name ?? _network?.ReferenceName ?? string.Empty;
+
+    /// <summary>Хеш эталона на тестере; <c>null</c> — неизвестен (тестер слышен только в сети).</summary>
+    public string? ReferenceHash => _info?.Reference?.Hash;
+
+    /// <summary>Канал отметок: <c>usb</c> или <c>wifi</c>; тестер, слышимый в сети, — точно Wi‑Fi.</summary>
+    public string Transport => _info?.Transport is { Length: > 0 } t ? t : _network is not null ? "wifi" : string.Empty;
+
+    public string Ssid => _info?.Ssid ?? string.Empty;
+
     /// <summary>Мастер, за которым закреплён тестер; пусто — не закреплён.</summary>
     public string MasterId => _info?.MasterId ?? _network?.MasterId ?? string.Empty;
 

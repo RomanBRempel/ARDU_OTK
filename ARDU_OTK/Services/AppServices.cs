@@ -316,6 +316,12 @@ public sealed class AppServices
     /// </summary>
     public async Task<MasterRecord> SaveMasterAsync(Guid id, string code, string name, bool isActive, CancellationToken ct = default)
     {
+        // Скрытый пункт меню — удобство, а не защита: роль проверяется здесь.
+        if (!Network.CanManageMasters)
+        {
+            throw new UnauthorizedAccessException("Справочник мастеров ведёт администратор сети.");
+        }
+
         var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
         var key = PrecheckSignature.DeriveKey(network.NetworkCode);
         var saved = await Task.Run(() => Store.SaveMasterAsync(id, code, name, isActive, key, ct), ct).ConfigureAwait(false);

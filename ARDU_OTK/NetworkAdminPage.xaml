@@ -163,6 +163,68 @@
             </Border>
 
             <!--
+                Мастера участков — рядом с пользователями: тестер закрепляется за
+                мастером, и тот попадает в каждую отметку. Справочник не входит в
+                пакет сети: он расходится между станциями обменом, как отметки.
+            -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <Grid ColumnSpacing="24">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <TextBlock Style="{StaticResource AppSubtitleTextStyle}" Text="Мастера" />
+                            <Button
+                                HorizontalAlignment="Right"
+                                Click="OnNewMasterClick"
+                                Content="Новый мастер" />
+                        </Grid>
+                        <ListView
+                            x:Name="MastersList"
+                            MaxHeight="480"
+                            SelectionChanged="OnMasterSelected"
+                            SelectionMode="Single" />
+                        <TextBlock
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            Text="Справочник общий для всех станций сети и расходится сам при обмене со станциями — выпускать пакет не нужно. Мастер не удаляется, а выключается: на него ссылаются отметки."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Spacing="10">
+                        <TextBlock
+                            x:Name="MasterFormTitle"
+                            Style="{StaticResource AppSubtitleTextStyle}"
+                            Text="Новый мастер" />
+                        <TextBox
+                            x:Name="MasterNameBox"
+                            Header="ФИО (так оно попадает в отметки)"
+                            MaxLength="64" />
+                        <TextBox
+                            x:Name="MasterCodeBox"
+                            Header="Табельный номер"
+                            MaxLength="32" />
+                        <ToggleSwitch
+                            x:Name="MasterActiveSwitch"
+                            Header="Мастер работает (виден в выборе на тестерах)"
+                            IsOn="True" />
+                        <Button
+                            Click="OnSaveMasterClick"
+                            Content="Сохранить мастера"
+                            Style="{StaticResource AccentButtonStyle}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!--
                 🔴 Ключ подписи — корень доверия всей сети. Его утрата означает
                 выпуск нового приложения и обновление всех стендов, поэтому
                 резервная копия здесь, на виду, а не в глубине настроек.

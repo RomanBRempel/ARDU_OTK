@@ -34,6 +34,11 @@ public sealed partial class TesterPage : Page
     private readonly DispatcherTimer _blink = new() { Interval = TimeSpan.FromMilliseconds(60) };
     private CancellationTokenSource? _work;
 
+    // Справочники для полей настроек и выбор, для которого поля заполнены.
+    private IReadOnlyList<CalibrationReference> _references = [];
+    private IReadOnlyList<MasterRecord> _masters = [];
+    private string _choicesFor = "\0";
+
     public TesterPage()
     {
         InitializeComponent();
@@ -70,7 +75,19 @@ public sealed partial class TesterPage : Page
         await CheckFirmwareReleaseAsync();
     }
 
-    private void OnMastersChanged(object? sender, EventArgs e) =>
+    /// <summary>Справочник мастеров — в «Сеть», рядом с пользователями: его ведёт администратор.</summary>
+    private void OnMastersLinkClick(object sender, RoutedEventArgs e)
+    {
+        if (_services.Network.CanManageMasters && App.MainWindow is MainWindow window)
+        {
+            window.ShowNetworkAdmin();
+            return;
+        }
+
+        ShowInfo(InfoBarSeverity.Informational, "Справочник мастеров ведёт администратор сети: раздел «Сеть», рядом с пользователями.");
+    }
+
+        private void OnMastersChanged(object? sender, EventArgs e) =>
         DispatcherQueue.TryEnqueue(async () => await LoadMastersAsync());
 
     /// <summary>Справочник мастеров: в выбор для тестеров — только включённые.</summary>
@@ -78,94 +95,12 @@ public sealed partial class TesterPage : Page
     {
         try
         {
-            var masters = await _services.LoadMastersAsync();
-            var keepMaster = (MasterBox.SelectedItem as MasterChoice)?.Assignment?.Master?.Id;
-            var choices = new List<MasterChoice>
-            {
-                new("не менять", null),
-                new("— не закреплять —", MasterAssignment.None),
-            };
-            choices.AddRange(masters.Where(m => m.IsActive).Select(m => new MasterChoice(m.DisplayName, new MasterAssignment(m))));
-            MasterBox.ItemsSource = choices;
-            MasterBox.SelectedItem = choices.FirstOrDefault(c => keepMaster is not null && c.Assignment?.Master?.Id == keepMaster) ?? choices[0];
-
-            var keepRow = (MastersList.SelectedItem as MasterRow)?.Master.Id;
-            var rows = masters.Select(m => new MasterRow(m)).ToList();
-            MastersList.ItemsSource = rows;
-            MastersList.SelectedItem = rows.FirstOrDefault(r => r.Master.Id == keepRow);
-
-            var canManage = _services.Network.CanManageMasters;
-            MasterAddButton.IsEnabled = canManage;
-            MasterNameBox.IsEnabled = canManage;
-            MasterCodeBox.IsEnabled = canManage;
-            if (!canManage)
-            {
-                MastersHint.Text = "Справочник ведут администратор и контролёр. Мастер не удаляется, а выключается: на него ссылаются отметки.";
-            }
-
-            UpdateMasterButtons();
+            _masters = await _services.LoadMastersAsync();
+            FillChoices(force: true);
         }
         catch (Exception ex)
         {
             ShowError("Мастера не прочитаны: " + ex.Message);
-        }
-    }
-
-    private void OnMasterSelected(object sender, SelectionChangedEventArgs e)
-    {
-        if (MastersList.SelectedItem is MasterRow row)
-        {
-            MasterNameBox.Text = row.Master.Name;
-            MasterCodeBox.Text = row.Master.Code;
-        }
-
-        UpdateMasterButtons();
-    }
-
-    private void UpdateMasterButtons()
-    {
-        var row = MastersList.SelectedItem as MasterRow;
-        var canManage = _services.Network.CanManageMasters;
-        MasterSaveButton.IsEnabled = canManage && row is not null;
-        MasterToggleButton.IsEnabled = canManage && row is not null;
-        MasterToggleButton.Content = row?.Master.IsActive == false ? "Включить" : "Выключить";
-    }
-
-    private async void OnMasterAddClick(object sender, RoutedEventArgs e)
-    {
-        await SaveMasterAsync(Guid.Empty, MasterCodeBox.Text, MasterNameBox.Text, isActive: true, "Мастер добавлен");
-    }
-
-    private async void OnMasterSaveClick(object sender, RoutedEventArgs e)
-    {
-        if (MastersList.SelectedItem is MasterRow row)
-        {
-            await SaveMasterAsync(row.Master.Id, MasterCodeBox.Text, MasterNameBox.Text, row.Master.IsActive, "Мастер сохранён");
-        }
-    }
-
-    private async void OnMasterToggleClick(object sender, RoutedEventArgs e)
-    {
-        if (MastersList.SelectedItem is MasterRow row)
-        {
-            var m = row.Master;
-            await SaveMasterAsync(m.Id, m.Code, m.Name, !m.IsActive, m.IsActive ? "Мастер выключен" : "Мастер включён");
-        }
-    }
-
-    private async Task SaveMasterAsync(Guid id, string code, string name, bool isActive, string done)
-    {
-        try
-        {
-            var saved = await _services.SaveMasterAsync(id, code, name, isActive);
-            await LoadMastersAsync();
-            ShowSuccess(saved.IsSigned
-                ? $"{done}: {saved.DisplayName}. Справочник разойдётся по станциям сети."
-                : $"{done}: {saved.DisplayName}. Станция не в сети ОТК — мастер останется только здесь.");
-        }
-        catch (Exception ex) when (ex is CalibrationStoreException or InvalidOperationException)
-        {
-            ShowError(ex.Message);
         }
     }
 
@@ -247,7 +182,96 @@ public sealed partial class TesterPage : Page
 
     private IReadOnlyList<TesterRow> Selected => TesterList.SelectedItems.OfType<TesterRow>().ToList();
 
-    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateSelection();
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        FillChoices(force: false);
+        UpdateSelection();
+    }
+
+    /// <summary>
+    /// Поля настроек показывают то, что сейчас на выбранных тестерах. «Не менять»
+    /// остаётся только там, где у выбранных значения разные или станция не знает
+    /// значения тестера. Заполняется при смене выбора, а не по такту сигналов:
+    /// иначе сигнал из сети стирал бы то, что оператор только что выбрал.
+    /// </summary>
+    private void FillChoices(bool force)
+    {
+        var selected = Selected;
+        var key = string.Join(',', selected.Select(r => r.Mac));
+        if (!force && key == _choicesFor)
+        {
+            return;
+        }
+
+        _choicesFor = key;
+
+        // Эталон.
+        var references = _references.Select(r => new ReferenceChoice(r.Name, r)).ToList();
+        ReferenceChoice? currentReference = null;
+        var refIds = selected.Select(r => r.ReferenceId).Distinct(StringComparer.Ordinal).ToList();
+        if (refIds.Count == 1)
+        {
+            currentReference = references.FirstOrDefault(c => StationPrecheck.ReferenceKey(c.Reference!) == refIds[0]);
+            if (currentReference is null)
+            {
+                var name = selected[0].ReferenceName;
+                currentReference = new ReferenceChoice(
+                    refIds[0].Length == 0 ? "не загружен" : (name.Length > 0 ? name : refIds[0]) + " — такого эталона нет на этой станции",
+                    null);
+                references.Insert(0, currentReference);
+            }
+        }
+        else
+        {
+            currentReference = new ReferenceChoice(selected.Count == 0 ? "—" : "у выбранных разные — не менять", null);
+            references.Insert(0, currentReference);
+        }
+
+        ReferenceBox.ItemsSource = references;
+        ReferenceBox.SelectedItem = currentReference;
+
+        // Мастер.
+        var masters = new List<MasterChoice> { new("не закреплён", MasterAssignment.None) };
+        masters.AddRange(_masters.Where(m => m.IsActive).Select(m => new MasterChoice(m.DisplayName, new MasterAssignment(m))));
+        MasterChoice? currentMaster;
+        var masterIds = selected.Select(r => r.MasterId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (masterIds.Count == 1)
+        {
+            currentMaster = masterIds[0].Length == 0
+                ? masters[0]
+                : masters.FirstOrDefault(c => string.Equals(c.Assignment?.Master?.Id.ToString("D", CultureInfo.InvariantCulture), masterIds[0], StringComparison.OrdinalIgnoreCase));
+            if (currentMaster is null)
+            {
+                currentMaster = new MasterChoice(selected[0].MasterName + " — выключен или нет в справочнике", null);
+                masters.Insert(1, currentMaster);
+            }
+        }
+        else
+        {
+            currentMaster = new MasterChoice(selected.Count == 0 ? "—" : "у выбранных разные — не менять", null);
+            masters.Insert(0, currentMaster);
+        }
+
+        MasterBox.ItemsSource = masters;
+        MasterBox.SelectedItem = currentMaster;
+
+        // Канал отметок и сеть Wi‑Fi.
+        var transports = new List<TransportChoice> { new("USB", "usb"), new("Wi‑Fi", "wifi") };
+        var modes = selected.Select(r => r.Transport).Distinct(StringComparer.Ordinal).ToList();
+        var currentTransport = modes.Count == 1 ? transports.FirstOrDefault(c => c.Mode == modes[0]) : null;
+        if (currentTransport is null)
+        {
+            currentTransport = new TransportChoice(modes.Count > 1 ? "у выбранных разные — не менять" : "не менять", string.Empty);
+            transports.Insert(0, currentTransport);
+        }
+
+        TransportBox.ItemsSource = transports;
+        TransportBox.SelectedItem = currentTransport;
+        var ssids = selected.Select(r => r.Ssid).Distinct(StringComparer.Ordinal).ToList();
+        SsidBox.Text = ssids.Count == 1 ? ssids[0] : string.Empty;
+        WifiPasswordBox.Password = string.Empty;
+        WifiPasswordBox.PlaceholderText = "пусто — не менять";
+    }
 
     private void UpdateSelection()
     {
@@ -311,11 +335,8 @@ public sealed partial class TesterPage : Page
     {
         try
         {
-            var references = await _services.LoadReferencesAsync();
-            var choices = new List<ReferenceChoice> { new("не менять", null) };
-            choices.AddRange(references.Select(r => new ReferenceChoice(r.Name, r)));
-            ReferenceBox.ItemsSource = choices;
-            ReferenceBox.SelectedIndex = 0;
+            _references = await _services.LoadReferencesAsync();
+            FillChoices(force: true);
         }
         catch (Exception ex)
         {
@@ -364,47 +385,57 @@ public sealed partial class TesterPage : Page
     {
         var targets = Selected.Where(r => r.Target is not null).ToList();
         var reference = (ReferenceBox.SelectedItem as ReferenceChoice)?.Reference;
-        var mode = (TransportBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        var mode = (TransportBox.SelectedItem as TransportChoice)?.Mode ?? string.Empty;
+        var ssid = SsidBox.Text.Trim();
+        var password = WifiPasswordBox.Password;
+        var master = (MasterBox.SelectedItem as MasterChoice)?.Assignment;
 
-        TesterTransport? transport = mode switch
+        // Каждому тестеру — только то, что у него отличается от выбранного.
+        TesterChanges ChangesFor(TesterRow row)
         {
-            "usb" => TesterTransport.Usb,
-            "wifi" => TesterTransport.Wifi(SsidBox.Text.Trim(), WifiPasswordBox.Password),
-            _ => null,
-        };
+            var sameReference = reference is not null
+                && StationPrecheck.ReferenceKey(reference) == row.ReferenceId
+                && row.ReferenceHash == reference.ParamHash;
+            TesterTransport? transport = mode switch
+            {
+                "" => null,
+                _ when mode == row.Transport && (mode == "usb" || (ssid == row.Ssid && password.Length == 0)) => null,
+                "usb" => TesterTransport.Usb,
+                _ => TesterTransport.Wifi(ssid, password),
+            };
+            var sameMaster = master is null
+                || string.Equals(master.Master?.Id.ToString("D", CultureInfo.InvariantCulture) ?? string.Empty, row.MasterId, StringComparison.OrdinalIgnoreCase);
+            var name = targets.Count == 1 && NameBox.Text.Trim() != row.Name ? NameBox.Text.Trim() : null;
+            return new TesterChanges(sameReference ? null : reference, transport, name, sameMaster ? null : master);
+        }
 
-        if (transport is { Mode: "wifi", Ssid.Length: 0 })
+        var planned = targets.ToDictionary(r => r, ChangesFor);
+        if (planned.Values.Any(c => c.Transport is { Mode: "wifi", Ssid.Length: 0 }))
         {
             ShowError("Укажите сеть Wi‑Fi.");
             return;
         }
 
         // Тестер, которого по сети перевели бы на USB, из сети пропал бы: прошивка такое не примет.
-        if (transport?.Mode == "usb" && targets.Any(r => r.Target!.IsNetwork))
+        if (planned.Any(p => p.Value.Transport?.Mode == "usb" && p.Key.Target!.IsNetwork))
         {
             ShowError("Перевести тестер на USB можно только по кабелю: по сети он после этого стал бы недоступен.");
             return;
         }
 
-        string? name = null;
-        if (targets.Count == 1 && NameBox.Text.Trim() != targets[0].Name)
-        {
-            name = NameBox.Text.Trim();
-        }
-
-        var master = (MasterBox.SelectedItem as MasterChoice)?.Assignment;
-        var changes = new TesterChanges(reference, transport, name, master);
         await ForEachAsync(
             targets,
             "настройка",
             async (row, progress, ct) =>
             {
+                var changes = planned[row];
                 var info = await _services.Tester.ConfigureAsync(row.Target!, changes, progress, ct);
                 row.SetInfo(info);
-                return transport?.Mode == "wifi" && row.Target!.IsNetwork
-                    ? "применено; тестер переподключается к сети «" + transport.Ssid + "»"
-                    : "применено";
+                return changes.Transport?.Mode == "wifi" && row.Target!.IsNetwork
+                    ? "применено; тестер переподключается к сети «" + changes.Transport.Ssid + "»"
+                    : changes == new TesterChanges() ? "без изменений" : "применено";
             });
+        FillChoices(force: true);
     }
 
     private async void OnCollectClick(object sender, RoutedEventArgs e) =>
@@ -548,7 +579,7 @@ public sealed partial class TesterPage : Page
             return;
         }
 
-        var wifi = (TransportBox.SelectedItem as ComboBoxItem)?.Tag as string == "wifi";
+        var wifi = (TransportBox.SelectedItem as TransportChoice)?.Mode == "wifi";
         SsidBox.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
         WifiPasswordBox.Visibility = wifi ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -590,16 +621,16 @@ public sealed partial class TesterPage : Page
         PageBar.IsOpen = true;
     }
 
-    /// <summary>Пункт выбора мастера; <see cref="Assignment"/> = <c>null</c> — «не менять».</summary>
-    private sealed record MasterChoice(string Caption, MasterAssignment? Assignment)
+    /// <summary>Пункт выбора канала; пустой <see cref="Mode"/> — «не менять».</summary>
+    private sealed record TransportChoice(string Caption, string Mode)
     {
         public override string ToString() => Caption;
     }
 
-    /// <summary>Строка справочника мастеров.</summary>
-    private sealed record MasterRow(MasterRecord Master)
+    /// <summary>Пункт выбора мастера; <see cref="Assignment"/> = <c>null</c> — «не менять».</summary>
+    private sealed record MasterChoice(string Caption, MasterAssignment? Assignment)
     {
-        public override string ToString() => Master.IsActive ? Master.DisplayName : Master.DisplayName + " — выключен";
+        public override string ToString() => Caption;
     }
 
     /// <summary>Пункт списка эталонов; <see cref="Reference"/> = <c>null</c> — «не менять».</summary>
