@@ -240,7 +240,9 @@ public sealed class SerialCompassCalibrationJob
         c.Reference = reference;
         c.ReferenceHash = hash;
 
-        c.RunId = await _store.BeginRunAsync(c.Request, hash, AppVersion, ct).ConfigureAwait(false);
+        // UID платы — из уже открытого соединения процедуры, если стенд не передал его сам.
+        var request = c.Request.BoardUid is null ? c.Request with { BoardUid = _link.BoardUid } : c.Request;
+        c.RunId = await _store.BeginRunAsync(request, hash, AppVersion, ct).ConfigureAwait(false);
         c.RunOpen = true;
 
         _progress.Log(

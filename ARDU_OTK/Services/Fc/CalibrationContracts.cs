@@ -170,6 +170,13 @@ public sealed record CalibrationRequest(
     ParameterRoleMap? Roles = null)
 {
     /// <summary>
+    /// UID платы на момент старта (AUTOPILOT_VERSION); <c>null</c> — борт его
+    /// не прислал. Пишется в прогон: по нему ERP связывает номер борта со
+    /// слесарем, чей тестер проверил эту плату.
+    /// </summary>
+    public string? BoardUid { get; init; }
+
+    /// <summary>
     /// Действующая карта ролей. Единственное место, где подставляется
     /// умолчание: <c>null</c> не должен разъезжаться по стадиям процедуры и
     /// проверяться в каждой заново.

@@ -39,6 +39,7 @@ public sealed partial class SettingsPage : Page
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         _ = LoadSyncAsync();
+        _ = LoadErpAsync();
 
         VersionText.Text = _updates.CurrentVersion is { } version
             ? $"Версия {version}"
@@ -390,6 +391,7 @@ public sealed partial class SettingsPage : Page
     {
         _updates.StateChanged -= OnUpdateStateChanged;
         UnloadSync();
+        UnloadErp();
     }
 
     private void OnUpdateStateChanged(object? sender, EventArgs e)
