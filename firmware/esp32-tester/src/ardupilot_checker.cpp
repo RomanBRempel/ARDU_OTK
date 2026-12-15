@@ -1,5 +1,6 @@
 #include "ardupilot_checker.h"
 #include "config.h"
+#include "otk_util.h"
 #include <MAVLink.h>
 #include <stdio.h>
 #include <string.h>
@@ -78,19 +79,19 @@ void ArduPilotChecker::update(UsbCdcHost &usb) {
         }
 
         // 2. Периодически шлем GCS HEARTBEAT, чтобы активировать MAVLink-поток на ПК
-        if (now - last_gcs_hb_ms_ >= MAVLINK_GCS_HEARTBEAT_INTERVAL_MS) {
+        if (otk::since(now, last_gcs_hb_ms_) >= MAVLINK_GCS_HEARTBEAT_INTERVAL_MS) {
             last_gcs_hb_ms_ = now;
             sendGcsHeartbeat(usb);
         }
 
         // 3. После обнаружения ArduPilot запрашиваем AUTOPILOT_VERSION и баннер прошивки
         if (res_.status == CheckStatus::ARDUPILOT_OK) {
-            if (!banner_requested_ && (now - last_gcs_hb_ms_ >= 150)) {
+            if (!banner_requested_ && (otk::since(now, last_gcs_hb_ms_) >= 150)) {
                 banner_requested_ = true;
                 sendCommandLong(usb, kMavCmdDoSendBanner);
             } else if (!res_.has_version &&
                        ver_req_attempts_ < MAVLINK_VERSION_REQ_MAX_ATTEMPTS &&
-                       (now - last_ver_req_ms_ >= MAVLINK_VERSION_REQ_INTERVAL_MS)) {
+                       (otk::since(now, last_ver_req_ms_) >= MAVLINK_VERSION_REQ_INTERVAL_MS)) {
                 last_ver_req_ms_ = now;
                 ver_req_attempts_++;
                 if (ver_req_attempts_ % 2 == 1) {
@@ -104,11 +105,11 @@ void ArduPilotChecker::update(UsbCdcHost &usb) {
             }
 
             // Проверка потери связи
-            if (res_.last_hb_ms != 0 && (now - res_.last_hb_ms >= MAVLINK_LINK_LOST_MS)) {
+            if (res_.last_hb_ms != 0 && (otk::since(now, res_.last_hb_ms) >= MAVLINK_LINK_LOST_MS)) {
                 res_.status = CheckStatus::ERR_LINK_LOST;
             }
         } else if (res_.status == CheckStatus::PROBING_MAVLINK) {
-            if (now - res_.usb_connected_ms >= MAVLINK_DETECT_TIMEOUT_MS) {
+            if (otk::since(now, res_.usb_connected_ms) >= MAVLINK_DETECT_TIMEOUT_MS) {
                 res_.status = CheckStatus::ERR_NO_MAVLINK;
             }
         }

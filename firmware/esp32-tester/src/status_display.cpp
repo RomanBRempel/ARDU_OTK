@@ -1,5 +1,6 @@
 #include <string.h>
 #include "status_display.h"
+#include "otk_util.h"
 #include <stdio.h>
 
 namespace {
@@ -142,7 +143,7 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
     // на каждом принятом параметре цикл замедлялся так, что буфер USB
     // переполнялся посреди чтения таблицы и вместе с байтами терял HEARTBEAT.
     const bool phase_changed = status_changed || (pre.phase != last_drawn_pre_);
-    if (!phase_changed && (!(hb_changed || pre_changed) || now - last_oled_ms_ < 250)) {
+    if (!phase_changed && (!(hb_changed || pre_changed) || otk::since(now, last_oled_ms_) < 250)) {
         return;
     }
     last_oled_ms_ = now;
@@ -162,7 +163,7 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
 
     // Индикатор сердцебиения в правом верхнем углу
     if (res.status == CheckStatus::ARDUPILOT_OK) {
-        if ((now - res.last_hb_ms) < 400) {
+        if (otk::since(now, res.last_hb_ms) < 400) {
             oled_.fillCircle(120, 5, 3, SSD1306_BLACK);
         } else {
             oled_.drawCircle(120, 5, 3, SSD1306_BLACK);
@@ -183,7 +184,7 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
             break;
 
         case CheckStatus::PROBING_MAVLINK: {
-            uint32_t elapsed_s = (now - res.usb_connected_ms) / 1000;
+            uint32_t elapsed_s = otk::since(now, res.usb_connected_ms) / 1000;
             oled_.setCursor(0, 16);
             snprintf(line, sizeof(line), "USB %04X:%04X", res.usb_vid, res.usb_pid);
             oled_.println(line);

@@ -83,7 +83,7 @@ void OtkWifi::update(bool busy) {
         }
     }
 
-    if (now - queue_check_ms_ >= kQueueCheckMs) {
+    if (otk::since(now, queue_check_ms_) >= kQueueCheckMs) {
         queue_check_ms_ = now;
         queue_ = store_->queueSize();
     }
@@ -122,7 +122,7 @@ void OtkWifi::update(bool busy) {
                 }
                 sendProbe();
                 enter(needed ? State::SEARCHING : State::IDLE);
-            } else if (now - state_ms_ >= kConnectTimeoutMs) {
+            } else if (otk::since(now, state_ms_) >= kConnectTimeoutMs) {
                 Serial.printf("[WIFI] cannot join '%s'\n", ssid_.c_str());
                 WiFi.disconnect(false);
                 enter(State::BACKOFF);
@@ -130,7 +130,7 @@ void OtkWifi::update(bool busy) {
             return;
 
         case State::BACKOFF:
-            if (now - state_ms_ >= kBackoffMs) {
+            if (otk::since(now, state_ms_) >= kBackoffMs) {
                 if (WiFi.status() == WL_CONNECTED) {
                     enter(needed ? State::SEARCHING : State::IDLE);
                 } else {
@@ -142,11 +142,11 @@ void OtkWifi::update(bool busy) {
 
         case State::IDLE:
             listenBeacons();
-            if (now - probe_ms_ >= kAnnounceMs) {
+            if (otk::since(now, probe_ms_) >= kAnnounceMs) {
                 sendProbe();
             }
             if (needed) {
-                enter(station_port_ != 0 && now - station_seen_ms_ < kStationLifetimeMs ? State::READY
+                enter(station_port_ != 0 && otk::since(now, station_seen_ms_) < kStationLifetimeMs ? State::READY
                                                                                         : State::SEARCHING);
             }
             return;
@@ -157,10 +157,10 @@ void OtkWifi::update(bool busy) {
                 enter(State::READY);
                 return;
             }
-            if (now - probe_ms_ >= kProbeIntervalMs) {
+            if (otk::since(now, probe_ms_) >= kProbeIntervalMs) {
                 sendProbe();
             }
-            if (now - state_ms_ >= kSearchTimeoutMs) {
+            if (otk::since(now, state_ms_) >= kSearchTimeoutMs) {
                 Serial.println("[WIFI] no station answered");
                 enter(State::BACKOFF);
             }
@@ -168,7 +168,7 @@ void OtkWifi::update(bool busy) {
 
         case State::READY:
             listenBeacons();
-            if (now - probe_ms_ >= kAnnounceMs) {
+            if (otk::since(now, probe_ms_) >= kAnnounceMs) {
                 sendProbe();
             }
             if (queue_ == 0) {
@@ -222,7 +222,7 @@ void OtkWifi::handleTrial(uint32_t now) {
     if (!store_->wifiTrial() || state_ == State::OFF || connected()) {
         return;
     }
-    if (now - join_started_ms_ < kTrialTimeoutMs) {
+    if (otk::since(now, join_started_ms_) < kTrialTimeoutMs) {
         return;
     }
 

@@ -95,7 +95,7 @@ void Precheck::update() {
     // на связи, сверка начинается заново через kRetryDelayMs, не больше
     // kRetries раз за подключение. Причина последней ошибки остаётся в журнале.
     if (view_.phase == PrecheckPhase::ERROR && res.status == CheckStatus::ARDUPILOT_OK &&
-        retries_ < kRetries && now - error_ms_ >= kRetryDelayMs) {
+        retries_ < kRetries && otk::since(now, error_ms_) >= kRetryDelayMs) {
         retries_++;
         Serial.printf("[PRECHECK] retrying after \"%s\" (%u/%u)\n", view_.message, retries_, kRetries);
         reset();
@@ -127,7 +127,7 @@ void Precheck::update() {
                 phase_started_ms_ = now;
                 last_rx_ms_ = now;
                 requestList();
-            } else if (now - phase_started_ms_ >= PRECHECK_VERSION_WAIT_MS) {
+            } else if (otk::since(now, phase_started_ms_) >= PRECHECK_VERSION_WAIT_MS) {
                 fail("no AUTOPILOT_VERSION");
             }
             return;
@@ -147,7 +147,7 @@ void Precheck::update() {
                 requestList();
                 return;
             }
-            if (now - phase_started_ms_ >= PRECHECK_READ_TIMEOUT_MS) {
+            if (otk::since(now, phase_started_ms_) >= PRECHECK_READ_TIMEOUT_MS) {
                 fail("params incomplete");
                 return;
             }
@@ -155,7 +155,7 @@ void Precheck::update() {
                 evaluate();
                 return;
             }
-            if (now - last_rx_ms_ >= PRECHECK_PARAM_STALL_MS) {
+            if (otk::since(now, last_rx_ms_) >= PRECHECK_PARAM_STALL_MS) {
                 last_rx_ms_ = now;
                 if (view_.total == 0) {
                     if (list_requests_ >= 3) {
@@ -233,7 +233,7 @@ bool Precheck::writeNextFix(uint32_t now) {
     if (fix_next_ >= fixes_.size()) {
         return true;
     }
-    if (fix_next_ > 0 && now - last_fix_ms_ < kFixIntervalMs) {
+    if (fix_next_ > 0 && otk::since(now, last_fix_ms_) < kFixIntervalMs) {
         return false;
     }
 

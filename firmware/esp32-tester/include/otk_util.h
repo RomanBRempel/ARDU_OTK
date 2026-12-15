@@ -7,6 +7,18 @@
 // Общие примитивы протокола станции ОТК (docs/esp32-tester-protocol.md в ARDU_OTK).
 namespace otk {
 
+/// Сколько миллисекунд прошло от since до now. Отметка позже now — 0.
+///
+/// 🔴 Все отсчёты времени — только через неё. Цикл задачи берёт now = millis()
+/// в начале, а отметки (HEARTBEAT, ответ станции) ставит millis() по ходу
+/// разбора. Отметка выходит на 1–2 мс позже now, и беззнаковое now - since
+/// давало ~4 млрд мс: «связь с полётником потеряна» посреди чтения
+/// параметров, хотя HEARTBEAT шёл без перерыва.
+inline uint32_t since(uint32_t now, uint32_t since_ms) {
+    const int32_t d = static_cast<int32_t>(now - since_ms);
+    return d > 0 ? static_cast<uint32_t>(d) : 0;
+}
+
 /// CRC-32 IEEE 802.3 (как zlib): контроль кадра @OTK.
 uint32_t crc32(const uint8_t *data, size_t len);
 
