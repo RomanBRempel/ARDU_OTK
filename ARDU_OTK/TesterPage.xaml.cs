@@ -327,7 +327,14 @@ public sealed partial class TesterPage : Page
         // Тестер, чей порт пропал, больше не на кабеле.
         foreach (var row in _rows.Where(r => r.Port is { } port && candidates.All(c => c.PortName != port)).ToList())
         {
-            row.ClearUsb();
+            if (row.IsUnknown)
+            {
+                _rows.Remove(row);
+            }
+            else
+            {
+                row.ClearUsb();
+            }
         }
     }
 
@@ -363,7 +370,30 @@ public sealed partial class TesterPage : Page
         await RunAsync(async ct =>
         {
             ProgressText.Text = "опрос " + port.PortName + "…";
-            var info = await _services.Tester.InspectAsync(TesterTarget.Usb(port.PortName), ct);
+            TesterInfo info;
+            try
+            {
+                info = await _services.Tester.InspectAsync(TesterTarget.Usb(port.PortName), ct);
+            }
+            catch (TesterException ex)
+            {
+                // Новая ESP32 или чужая прошивка на опрос не отвечает, и MAC её
+                // станции неизвестен. Без строки в списке её нельзя было выбрать,
+                // а значит и прошить: «Обновить прошивку» работает по выбранным.
+                foreach (var other in _rows.Where(r => r.Port == port.PortName).ToList())
+                {
+                    other.ClearUsb();
+                }
+
+                var blank = RowFor(TesterRow.UnknownKey(port.PortName));
+                blank.SetUsbUnknown(port.PortName);
+                blank.SetStatus("Не отвечает как тестер ARDU_OTK (" + ex.Message + "). Если это новая ESP32 — нажмите «Обновить прошивку».", failed: true);
+                EmptyText.Visibility = Visibility.Collapsed;
+                TesterList.SelectedItems.Clear();
+                TesterList.SelectedItem = blank;
+                ProgressText.Text = string.Empty;
+                return;
+            }
 
             // На одном порту — один тестер: прежний, если там был другой, снят с кабеля.
             foreach (var other in _rows.Where(r => r.Port == port.PortName && r.Mac != info.Mac).ToList())
@@ -371,6 +401,7 @@ public sealed partial class TesterPage : Page
                 other.ClearUsb();
             }
 
+            RemoveUnknown(port.PortName);
             var row = RowFor(info.Mac);
             row.SetUsb(port.PortName, info);
             row.SetStatus(info.KeySet ? string.Empty : "Не зарегистрирован в сети ОТК: нажмите «Применить».", failed: !info.KeySet);
@@ -465,9 +496,34 @@ public sealed partial class TesterPage : Page
             async (row, progress, ct) =>
             {
                 var info = await _services.Tester.UpdateFirmwareAsync(row.Target!, progress, ct);
+                if (row.IsUnknown && row.Port is { } port)
+                {
+                    // Плата стала тестером: теперь у неё есть MAC — своя строка.
+                    var tester = RowFor(info.Mac);
+                    tester.SetUsb(port, info);
+                    tester.SetStatus(
+                        "прошивка " + info.Firmware + (info.KeySet ? string.Empty : ". Нажмите «Применить» — тестер получит ключ сети ОТК."),
+                        failed: false);
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        RemoveUnknown(port);
+                        TesterList.SelectedItems.Clear();
+                        TesterList.SelectedItem = tester;
+                    });
+                    return "прошита";
+                }
+
                 row.SetInfo(info);
                 return "прошивка " + info.Firmware;
             });
+
+    private void RemoveUnknown(string port)
+    {
+        foreach (var row in _rows.Where(r => r.IsUnknown && r.Port == port || r.Mac == TesterRow.UnknownKey(port)).ToList())
+        {
+            _rows.Remove(row);
+        }
+    }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => _work?.Cancel();
 

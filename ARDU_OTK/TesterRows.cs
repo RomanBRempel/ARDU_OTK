@@ -21,7 +21,18 @@ public sealed class TesterRow : INotifyPropertyChanged
     private string _status = string.Empty;
     private bool _failed;
 
+    /// <summary>Ключ строки для платы, которая не ответила как тестер: MAC станция ещё не знает.</summary>
+    public const string UnknownPrefix = "port:";
+
     public TesterRow(string mac) => Mac = mac;
+
+    /// <summary>
+    /// Плата на кабеле, которая не ответила как тестер ARDU_OTK: новая ESP32 или
+    /// чужая прошивка. Строка нужна, чтобы её можно было выбрать и прошить.
+    /// </summary>
+    public bool IsUnknown => Mac.StartsWith(UnknownPrefix, StringComparison.Ordinal);
+
+    public static string UnknownKey(string port) => UnknownPrefix + port;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -51,6 +62,11 @@ public sealed class TesterRow : INotifyPropertyChanged
     {
         get
         {
+            if (IsUnknown)
+            {
+                return "Плата без прошивки тестера на " + (_port ?? Mac[UnknownPrefix.Length..]);
+            }
+
             var name = _info?.Name is { Length: > 0 } n ? n : _network?.Name ?? string.Empty;
             return name.Length > 0 ? name : Mac;
         }
@@ -173,6 +189,14 @@ public sealed class TesterRow : INotifyPropertyChanged
     {
         _port = port;
         _info = info;
+        RaiseAll();
+    }
+
+    /// <summary>Плата на порту молчит на опрос: прошивки тестера на ней нет.</summary>
+    public void SetUsbUnknown(string port)
+    {
+        _port = port;
+        _info = null;
         RaiseAll();
     }
 
