@@ -40,7 +40,7 @@ public sealed class AppServices
 
         Store = new SqliteCalibrationStore(Paths, Updates.CurrentVersion ?? "0.0.0-dev");
         Network = new NetworkService(Store);
-        Tester = new Tester.TesterService(Store);
+        Tester = new Tester.TesterService(Store, Paths.DataRoot);
         Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
 
         // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.

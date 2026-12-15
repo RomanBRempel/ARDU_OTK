@@ -1,0 +1,105 @@
+name: tester-firmware
+
+# Отдельный выпуск прошивки тестера ESP32: пуш тега вида tester-v1.2.3.
+# Собирается только прошивка (пара минут), приложение не пересобирается.
+# Станции сами находят такой выпуск, проверяют подпись и предлагают обновить
+# тестеры. Прошивка, вшитая в выпуск приложения, остаётся запасной.
+on:
+  push:
+    tags:
+      - 'tester-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Версия из тега
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#tester-v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Тег '$GITHUB_REF_NAME' не вида tester-v1.2.3" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Установить PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Сборка прошивки
+        working-directory: firmware/esp32-tester
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DTESTER_FW_VERSION=\"${{ steps.version.outputs.value }}\"
+        run: pio run -e esp32s3
+
+      # Описание выпуска: версия, версия протокола (станция ставит только
+      # прошивку на понятном ей протоколе), карта полного образа и SHA-256
+      # каждого файла. Подписывается ровно этот файл, байт в байт.
+      - name: Собрать файлы выпуска
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          out=dist
+          mkdir -p "$out"
+          build=firmware/esp32-tester/.pio/build/esp32s3
+          cp "$build/firmware.bin" "$out/esp32-tester.bin"
+          cp "$build/bootloader.bin" "$out/bootloader.bin"
+          cp "$build/partitions.bin" "$out/partitions.bin"
+          cp "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" "$out/boot_app0.bin"
+          protocol=$(grep -oP 'kVersion\s*=\s*\K[0-9]+' firmware/esp32-tester/include/otk_protocol.h)
+          python - "$out" "$VERSION" "$protocol" <<'EOF'
+          import hashlib, json, pathlib, sys
+          out, version, protocol = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+          flash = {"0x0": "bootloader.bin", "0x8000": "partitions.bin",
+                   "0xe000": "boot_app0.bin", "0x10000": "esp32-tester.bin"}
+          manifest = {
+              "version": version,
+              "protocol": protocol,
+              "chip": "ESP32-S3",
+              "flash": flash,
+              "sha256": {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
+                         for name in flash.values()},
+          }
+          (out / "esp32-tester.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+          EOF
+          cat "$out/esp32-tester.json"
+
+      # Закрытый ключ — только в секрете репозитория; открытый зашит в ARDU_OTK
+      # (TesterFirmwareFeed.PublicKey). Подпись — ECDSA P-256 / SHA-256, DER.
+      - name: Подписать описание
+        env:
+          SIGNING_KEY: ${{ secrets.TESTER_FW_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "Нет секрета TESTER_FW_SIGNING_KEY" >&2
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/tester-fw-key.pem"
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          openssl dgst -sha256 -sign "$key" -out dist/esp32-tester.json.sig dist/esp32-tester.json
+          rm -f "$key"
+
+      # Помечен как предварительный и не «последний»: обновление приложения
+      # (Velopack, prerelease: false) такие выпуски пропускает.
+      - name: Опубликовать
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --title "Прошивка тестера $VERSION"
+          --notes "Прошивка тестера ESP32-S3 $VERSION. Станции ARDU_OTK находят её сами и предлагают обновить тестеры."
+          --prerelease --latest=false

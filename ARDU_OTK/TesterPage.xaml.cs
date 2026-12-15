@@ -50,6 +50,33 @@ public sealed partial class TesterPage : Page
         UpdateSelection();
         await RefreshPortsAsync();
         await LoadReferencesAsync();
+        await CheckFirmwareReleaseAsync();
+    }
+
+    /// <summary>
+    /// Отдельный выпуск прошивки тестера на GitHub: скачивается сам, если новее
+    /// той, что есть у станции. Нет сети — работаем с тем, что есть.
+    /// </summary>
+    private async Task CheckFirmwareReleaseAsync()
+    {
+        try
+        {
+            var version = await _services.Tester.CheckFirmwareReleaseAsync();
+            if (version is not null)
+            {
+                ShowInfo(InfoBarSeverity.Informational, $"Скачана прошивка тестера {version} (отдельный выпуск, подпись проверена).");
+            }
+        }
+        catch (TesterException ex)
+        {
+            ShowInfo(InfoBarSeverity.Warning, ex.Message);
+        }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or System.IO.IOException)
+        {
+            // Нет сети или GitHub недоступен — прошивка из установки остаётся.
+        }
+
+        UpdateSelection();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -131,15 +158,15 @@ public sealed partial class TesterPage : Page
         var idle = _work is null && reachable > 0;
         ApplyButton.IsEnabled = idle;
         CollectButton.IsEnabled = idle;
-        var bundled = TesterService.FindBundledFirmware();
+        var bundled = _services.Tester.FindFirmware();
         FirmwareButton.IsEnabled = idle && bundled is not null;
         FirmwareText.Text = bundled is null
-            ? "В этой установке нет прошивки тестера (сборка без неё)."
+            ? "У станции нет прошивки тестера: ни в установке, ни скачанной."
             : selected.Count == 0
-                ? $"Прошивка в установке: {bundled.Version}."
+                ? $"Прошивка для тестеров: {bundled.Version} ({bundled.Origin})."
                 : string.Create(
                     CultureInfo.CurrentCulture,
-                    $"Прошивка в установке: {bundled.Version}. Устарела у выбранных: {selected.Count(r => r.Firmware.Length > 0 && r.Firmware != bundled.Version)}.")
+                    $"Прошивка для тестеров: {bundled.Version} ({bundled.Origin}). Устарела у выбранных: {selected.Count(r => r.Firmware.Length > 0 && r.Firmware != bundled.Version)}.")
                   + (bundled.CanFlashFromScratch ? " Тестер на кабеле без прошивки ARDU_OTK прошивается через загрузчик ESP32." : string.Empty);
     }
 
@@ -426,6 +453,13 @@ public sealed partial class TesterPage : Page
     private void ShowError(string message)
     {
         PageBar.Severity = InfoBarSeverity.Error;
+        PageBar.Message = message;
+        PageBar.IsOpen = true;
+    }
+
+    private void ShowInfo(InfoBarSeverity severity, string message)
+    {
+        PageBar.Severity = severity;
         PageBar.Message = message;
         PageBar.IsOpen = true;
     }

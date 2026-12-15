@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -22,12 +23,19 @@ namespace ARDU_OTK.Services.Tester;
 /// в установке только образ приложения, прошить можно лишь уже прошитый тестер.
 /// </param>
 /// <param name="Esptool">esptool.exe из установки; <c>null</c> — его нет.</param>
+/// <param name="FromRelease">
+/// Из отдельного выпуска прошивки (<see cref="TesterFirmwareFeed"/>), а не из установки.
+/// </param>
 public sealed record BundledTesterFirmware(
     string Version,
     string Path,
     IReadOnlyList<(uint Offset, string Path)> Flash,
-    string? Esptool)
+    string? Esptool,
+    bool FromRelease = false)
 {
+    /// <summary>Откуда прошивка — для оператора.</summary>
+    public string Origin => FromRelease ? "отдельный выпуск прошивки" : "из установки ARDU_OTK";
+
     /// <summary>Можно прошить тестер с нуля, без его участия.</summary>
     public bool CanFlashFromScratch => Esptool is not null && Flash.Count > 0;
 }
@@ -95,8 +103,41 @@ public sealed class TesterService
     public const string FirmwareManifest = "esp32-tester.json";
 
     private readonly SqliteCalibrationStore _store;
+    private readonly string? _dataRoot;
 
-    public TesterService(SqliteCalibrationStore store) => _store = store ?? throw new ArgumentNullException(nameof(store));
+    /// <param name="dataRoot">
+    /// Каталог данных станции: туда скачиваются отдельные выпуски прошивки.
+    /// <c>null</c> — только прошивка из установки.
+    /// </param>
+    public TesterService(SqliteCalibrationStore store, string? dataRoot = null)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _dataRoot = dataRoot;
+    }
+
+    /// <summary>Прошивка, которую станция ставит тестерам: новейшая из установки и скачанных.</summary>
+    public BundledTesterFirmware? FindFirmware() => TesterFirmwareFeed.FindBest(_dataRoot);
+
+    /// <summary>
+    /// Ищет на GitHub отдельный выпуск прошивки новее той, что есть у станции,
+    /// и скачивает его. Возвращает версию скачанной; <c>null</c> — новее нет.
+    /// </summary>
+    public async Task<string?> CheckFirmwareReleaseAsync(CancellationToken ct = default)
+    {
+        if (_dataRoot is null)
+        {
+            return null;
+        }
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("ARDU_OTK");
+        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return await TesterFirmwareFeed.DownloadNewerAsync(
+            http,
+            Path.Combine(_dataRoot, TesterFirmwareFeed.DownloadsFolder),
+            FindFirmware()?.Version,
+            ct).ConfigureAwait(false);
+    }
 
     /// <summary>Строка журнала тестера во время любого действия. Приходит из фонового потока.</summary>
     public event EventHandler<string>? LogLine;
@@ -279,8 +320,8 @@ public sealed class TesterService
         IProgress<string>? progress,
         CancellationToken ct = default)
     {
-        var bundled = FindBundledFirmware()
-            ?? throw new TesterException("В этой установке ARDU_OTK нет прошивки тестера.");
+        var bundled = FindFirmware()
+            ?? throw new TesterException("У станции нет прошивки тестера: ни в установке, ни скачанной.");
 
         TesterInfo? current = null;
         try
