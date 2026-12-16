@@ -66,23 +66,54 @@ public sealed partial class SqliteCalibrationStore
             throw new CalibrationStoreException("ФИО и табельный номер — одной строкой.");
         }
 
+        ThrowIfDisposed();
         var node = await GetNodeIdAsync(ct).ConfigureAwait(false);
-        var record = new MasterRecord(
-            id == Guid.Empty ? Guid.NewGuid() : id,
-            trimmedCode,
-            trimmedName,
-            isActive,
-            // Точность хранения: подпись считается по тому, что прочтут из базы.
-            ParseUtc(FormatUtc(DateTimeOffset.UtcNow)),
-            node,
-            string.Empty);
-        if (key is not null)
-        {
-            record = record.Sign(key);
-        }
+        var masterId = id == Guid.Empty ? Guid.NewGuid() : id;
 
-        await MergeMastersAsync([record], key: null, ct).ConfigureAwait(false);
-        return record;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                var current = await ReadMasterAsync(connection, transaction, masterId, ct).ConfigureAwait(false);
+
+                // 🔴 Редакции сходятся по ChangedUtc (последний пишущий побеждает), а
+                // часы станций не сверены. Если хранимая редакция пришла со станции,
+                // чьи часы впереди, правка «по своим часам» проигрывала бы ей и молча
+                // терялась. Местная правка — всегда новее того, что станция видит:
+                // её время не раньше хранимого плюс миллисекунда (точность хранения:
+                // подпись считается по тому, что прочтут из базы).
+                var changedUtc = ParseUtc(FormatUtc(DateTimeOffset.UtcNow));
+                if (current is not null && changedUtc <= current.ChangedUtc)
+                {
+                    changedUtc = current.ChangedUtc.AddMilliseconds(1);
+                }
+
+                var record = new MasterRecord(masterId, trimmedCode, trimmedName, isActive, changedUtc, node, string.Empty);
+                if (key is not null)
+                {
+                    record = record.Sign(key);
+                }
+
+                // Правка, которую слияние не примет, не сохранена — и сообщать о
+                // ней как о сохранённой нельзя.
+                if (current is not null && !record.IsNewerThan(current))
+                {
+                    throw new CalibrationStoreException(
+                        "Правка мастера не сохранена: в справочнике более поздняя редакция. Обновите список и повторите.");
+                }
+
+                await UpsertMasterAsync(connection, transaction, record, ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+                return record;
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>
@@ -111,42 +142,13 @@ public sealed partial class SqliteCalibrationStore
                         continue;
                     }
 
-                    MasterRecord? current = null;
-                    await using (var select = connection.CreateCommand())
-                    {
-                        select.Transaction = transaction;
-                        select.CommandText = $"SELECT {MasterColumns} FROM Master WHERE Id = $id;";
-                        AddParameter(select, "$id", master.Id.ToString("D", CultureInfo.InvariantCulture));
-                        await using var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                        if (await reader.ReadAsync(ct).ConfigureAwait(false))
-                        {
-                            current = ReadMaster(reader);
-                        }
-                    }
-
+                    var current = await ReadMasterAsync(connection, transaction, master.Id, ct).ConfigureAwait(false);
                     if (current is not null && !master.IsNewerThan(current))
                     {
                         continue;
                     }
 
-                    await ExecuteAsync(
-                        connection,
-                        transaction,
-                        $"""
-                        INSERT INTO Master ({MasterColumns})
-                        VALUES ($id, $code, $name, $active, $changed, $by, $sig)
-                        ON CONFLICT(Id) DO UPDATE SET
-                            Code = excluded.Code, Name = excluded.Name, IsActive = excluded.IsActive,
-                            ChangedUtc = excluded.ChangedUtc, ChangedBy = excluded.ChangedBy, Signature = excluded.Signature;
-                        """,
-                        ct,
-                        ("$id", master.Id.ToString("D", CultureInfo.InvariantCulture)),
-                        ("$code", master.Code),
-                        ("$name", master.Name),
-                        ("$active", master.IsActive ? 1 : 0),
-                        ("$changed", FormatUtc(master.ChangedUtc)),
-                        ("$by", master.ChangedBy),
-                        ("$sig", master.Signature)).ConfigureAwait(false);
+                    await UpsertMasterAsync(connection, transaction, master, ct).ConfigureAwait(false);
                     accepted++;
                 }
 
@@ -159,6 +161,38 @@ public sealed partial class SqliteCalibrationStore
             _gate.Release();
         }
     }
+
+    private static async Task<MasterRecord?> ReadMasterAsync(
+        SqliteConnection connection, SqliteTransaction transaction, Guid id, CancellationToken ct)
+    {
+        await using var select = connection.CreateCommand();
+        select.Transaction = transaction;
+        select.CommandText = $"SELECT {MasterColumns} FROM Master WHERE Id = $id;";
+        AddParameter(select, "$id", id.ToString("D", CultureInfo.InvariantCulture));
+        await using var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadMaster(reader) : null;
+    }
+
+    private static Task UpsertMasterAsync(
+        SqliteConnection connection, SqliteTransaction transaction, MasterRecord master, CancellationToken ct) =>
+        ExecuteAsync(
+            connection,
+            transaction,
+            $"""
+            INSERT INTO Master ({MasterColumns})
+            VALUES ($id, $code, $name, $active, $changed, $by, $sig)
+            ON CONFLICT(Id) DO UPDATE SET
+                Code = excluded.Code, Name = excluded.Name, IsActive = excluded.IsActive,
+                ChangedUtc = excluded.ChangedUtc, ChangedBy = excluded.ChangedBy, Signature = excluded.Signature;
+            """,
+            ct,
+            ("$id", master.Id.ToString("D", CultureInfo.InvariantCulture)),
+            ("$code", master.Code),
+            ("$name", master.Name),
+            ("$active", master.IsActive ? 1 : 0),
+            ("$changed", FormatUtc(master.ChangedUtc)),
+            ("$by", master.ChangedBy),
+            ("$sig", master.Signature));
 
     private static MasterRecord ReadMaster(SqliteDataReader reader) =>
         new(

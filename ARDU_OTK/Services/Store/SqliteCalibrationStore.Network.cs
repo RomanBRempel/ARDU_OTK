@@ -166,9 +166,14 @@ public sealed partial class SqliteCalibrationStore
     /// и хранилище не должно знать о нём второй раз.
     /// </para>
     /// </remarks>
+    /// <param name="networkCode">
+    /// Код, которым открыт пакет; сохраняется в той же транзакции (см.
+    /// <see cref="CreateNetworkAsync"/>). <c>null</c> — код не менять.
+    /// </param>
     public async Task<NetworkApplyReport> ApplyNetworkSnapshotAsync(
         NetworkSnapshot snapshot,
         IReadOnlyDictionary<Guid, NewCalibrationReference> drafts,
+        string? networkCode = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -282,6 +287,10 @@ public sealed partial class SqliteCalibrationStore
                     snapshot.Serial.ToString(CultureInfo.InvariantCulture), nowUtc, ct).ConfigureAwait(false);
                 await UpsertSettingAsync(connection, transaction, SettingNetworkIssuedUtc, FormatUtc(snapshot.IssuedUtc), nowUtc, ct).ConfigureAwait(false);
                 await UpsertSettingAsync(connection, transaction, SettingNetworkIssuedBy, snapshot.IssuedBy, nowUtc, ct).ConfigureAwait(false);
+                if (networkCode is not null)
+                {
+                    await UpsertSettingAsync(connection, transaction, SettingNetworkCode, networkCode, nowUtc, ct).ConfigureAwait(false);
+                }
 
                 await CommitAsync(transaction, ct).ConfigureAwait(false);
                 return new NetworkApplyReport(snapshot.Serial, snapshot.Users.Count, added, linked, retired, renamed);
@@ -316,7 +325,13 @@ public sealed partial class SqliteCalibrationStore
     /// Заводит новую сеть на стенде администратора: ключ сети и первого
     /// администратора. Пакет ещё не выпущен — номер выпуска остаётся нулевым.
     /// </summary>
-    public async Task CreateNetworkAsync(NetworkUser admin, CancellationToken ct = default)
+    /// <param name="networkCode">
+    /// Код сети. 🔴 Пишется в той же транзакции, что и подключение: стенд,
+    /// подключённый к сети без кода, не откроет ни одного пакета и сам из этого
+    /// состояния не выйдет — повторно завести или принять сеть ему не дадут.
+    /// <c>null</c> — код не менять.
+    /// </param>
+    public async Task CreateNetworkAsync(NetworkUser admin, string? networkCode = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(admin);
         ThrowIfDisposed();
@@ -344,6 +359,10 @@ public sealed partial class SqliteCalibrationStore
                 await ReplaceNetworkUsersAsync(connection, transaction, [admin], ct).ConfigureAwait(false);
                 await UpsertSettingAsync(connection, transaction, SettingNetworkId, Guid.NewGuid().ToString(), nowUtc, ct).ConfigureAwait(false);
                 await UpsertSettingAsync(connection, transaction, SettingNetworkSerial, "0", nowUtc, ct).ConfigureAwait(false);
+                if (networkCode is not null)
+                {
+                    await UpsertSettingAsync(connection, transaction, SettingNetworkCode, networkCode, nowUtc, ct).ConfigureAwait(false);
+                }
                 await CommitAsync(transaction, ct).ConfigureAwait(false);
             }
         }

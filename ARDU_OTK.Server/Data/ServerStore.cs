@@ -61,6 +61,9 @@ public sealed class ServerStore : IDisposable
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
 
+    // Счёт неудач по неизвестным логинам — см. RegisterUnknownLoginFailure.
+    private readonly Dictionary<string, UnknownLogin> _unknownLogins = new(StringComparer.Ordinal);
+
     public ServerStore(string databasePath, TimeProvider time)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
@@ -342,54 +345,81 @@ public sealed class ServerStore : IDisposable
     /// Вход по паролю.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// 🔴 Неизвестный логин, отключённая учётка и неверный пароль дают один и
     /// тот же ответ: сервер открыт в интернет, и различимый ответ превращал бы
-    /// форму входа в справочник действующих логинов.
+    /// форму входа в справочник действующих логинов. Это касается и блокировки:
+    /// неизвестный логин после серии неудач блокируется так же, как известный
+    /// (<see cref="RegisterUnknownLoginFailure"/>), иначе ответ «заблокирован»
+    /// выдавал бы, что логин существует.
+    /// </para>
+    /// <para>
+    /// 🔴 Хеш пароля (PBKDF2, сотни миллисекунд) считается вне очереди записи:
+    /// под ней он останавливал бы все записи сервера, и серия попыток входа
+    /// стала бы отказом в обслуживании. Под очередью — только учёт исхода; там
+    /// состояние учётки перечитывается, чтобы параллельные попытки не обошли
+    /// блокировку и не потеряли счёт неудач.
+    /// </para>
     /// </remarks>
-    public Task<(LoginOutcome Outcome, LoginResponse? Response)> LoginAsync(LoginRequest request, CancellationToken ct = default) =>
-        WriteAsync<(LoginOutcome, LoginResponse?)>(async (connection, tx) =>
+    /// <exception cref="StoreRuleException">Запрос без идентификатора стенда.</exception>
+    public async Task<(LoginOutcome Outcome, LoginResponse? Response)> LoginAsync(LoginRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // Сессия и журнал привязаны к стенду: пустой идентификатор склеил бы все
+        // стенды без идентификатора в одну запись Station.
+        if (request.StationId == Guid.Empty)
+        {
+            throw new StoreRuleException("Не указан идентификатор стенда.");
+        }
+
+        var login = Normalize(request.Login ?? string.Empty);
+        var password = request.Password ?? string.Empty;
+
+        LoginRow? seen;
+        await using (var connection = await OpenAsync(ct))
+        {
+            seen = await ReadLoginRowAsync(connection, null, login, ct);
+        }
+
+        if (seen is null ? IsUnknownLoginLocked(login, Now()) : seen.IsLockedAt(Now()))
+        {
+            return (LoginOutcome.LockedOut, null);
+        }
+
+        // Хеш считается и для несуществующего логина, чтобы время ответа не
+        // отличало «нет такого» от «не тот пароль».
+        var verified = SecretHasher.Verify(password, seen is null ? DummyHash : seen.PasswordHash);
+
+        return await WriteAsync<(LoginOutcome, LoginResponse?)>(async (connection, tx) =>
         {
             var now = Now();
-            await using var command = connection.CreateCommand();
-            command.Transaction = tx;
-            command.CommandText = """
-                SELECT Id, Login, DisplayName, Role, IsActive, PasswordHash, FailedLogins, LockedUntilUtc
-                FROM User WHERE LoginNormalized = $login;
-                """;
-            command.Parameters.AddWithValue("$login", Normalize(request.Login ?? string.Empty));
+            var current = await ReadLoginRowAsync(connection, tx, login, ct);
 
-            Guid id;
-            UserInfo info;
-            bool isActive;
-            string? hash;
-            int failed;
-            DateTimeOffset? lockedUntil;
-            await using (var reader = await command.ExecuteReaderAsync(ct))
+            if (current is null)
             {
-                if (!await reader.ReadAsync(ct))
-                {
-                    // Хеш считается и для несуществующего логина, чтобы время
-                    // ответа не отличало «нет такого» от «не тот пароль».
-                    SecretHasher.Verify(request.Password ?? string.Empty, DummyHash);
-                    return (LoginOutcome.InvalidCredentials, null);
-                }
-
-                id = Guid.Parse(reader.GetString(0));
-                info = new UserInfo(id, reader.GetString(1), reader.GetString(2), reader.GetString(3));
-                isActive = reader.GetInt64(4) != 0;
-                hash = reader.IsDBNull(5) ? null : reader.GetString(5);
-                failed = reader.GetInt32(6);
-                lockedUntil = reader.IsDBNull(7) ? null : ParseIso(reader.GetString(7));
+                var locked = RegisterUnknownLoginFailure(login, now);
+                await AuditAsync(connection, tx, null, request.StationId, "auth.fail", null,
+                    locked ? "неизвестный логин, заблокирован" : "неизвестный логин", ct);
+                return (LoginOutcome.InvalidCredentials, null);
             }
 
-            if (lockedUntil is { } until && until > now)
+            if (current.IsLockedAt(now))
             {
                 return (LoginOutcome.LockedOut, null);
             }
 
-            if (!SecretHasher.Verify(request.Password ?? string.Empty, hash) || !isActive)
+            // Пока считался хеш, учётку завели или сменили ей пароль: проверка
+            // шла не по тому хешу. Попытка отклоняется, но в счёт неудач не идёт.
+            if (seen is null || seen.Id != current.Id || !string.Equals(seen.PasswordHash, current.PasswordHash, StringComparison.Ordinal))
             {
-                failed++;
+                return (LoginOutcome.InvalidCredentials, null);
+            }
+
+            var id = current.Id;
+            if (!verified || !current.IsActive)
+            {
+                var failed = current.FailedLogins + 1;
                 var lockUntil = failed >= MaxFailedLogins ? Iso(now + LockoutDuration) : null;
                 await ExecuteAsync(connection, tx,
                     "UPDATE User SET FailedLogins = $failed, LockedUntilUtc = $lock WHERE Id = $id;", ct,
@@ -402,13 +432,25 @@ public sealed class ServerStore : IDisposable
             await ExecuteAsync(connection, tx,
                 "UPDATE User SET FailedLogins = 0, LockedUntilUtc = NULL WHERE Id = $id;", ct, ("$id", id.ToString()));
 
+            // Имя стенда — подпись для журнала, его присылает сам стенд (обычно
+            // имя компьютера). Стенд не закреплён за пользователем: на одном
+            // стенде входят разные люди, поэтому имя обновляется при любом входе.
+            // Подменить имя чужого стенда можно, только зная его идентификатор, —
+            // он случаен и наружу не выдаётся; смена имени пишется в журнал.
             var stationName = string.IsNullOrWhiteSpace(request.StationName) ? "без имени" : request.StationName.Trim();
+            var previousName = await ScalarAsync(connection, tx,
+                "SELECT Name FROM Station WHERE Id = $id;", ct, ("$id", request.StationId.ToString())) as string;
             await ExecuteAsync(connection, tx, """
                 INSERT INTO Station (Id, Name, FirstSeenUtc, LastSeenUtc, LastUserId)
                 VALUES ($id, $name, $now, $now, $user)
                 ON CONFLICT (Id) DO UPDATE SET Name = $name, LastSeenUtc = $now, LastUserId = $user;
                 """, ct,
                 ("$id", request.StationId.ToString()), ("$name", stationName), ("$now", Iso(now)), ("$user", id.ToString()));
+            if (previousName is not null && !string.Equals(previousName, stationName, StringComparison.Ordinal))
+            {
+                await AuditAsync(connection, tx, id, request.StationId, "station.rename", request.StationId.ToString(),
+                    $"«{previousName}» → «{stationName}»", ct);
+            }
 
             var token = "otk_" + Base64Url(RandomNumberGenerator.GetBytes(32));
             var expires = now + SessionLifetime;
@@ -420,8 +462,9 @@ public sealed class ServerStore : IDisposable
                 ("$now", Iso(now)), ("$expires", Iso(expires)));
             await AuditAsync(connection, tx, id, request.StationId, "auth.login", id.ToString(), stationName, ct);
 
-            return (LoginOutcome.Success, new LoginResponse(token, expires, info));
+            return (LoginOutcome.Success, new LoginResponse(token, expires, current.Info));
         }, ct);
+    }
 
     /// <summary>Сессия по токену; <c>null</c> — токен неизвестен, отозван, истёк или учётка отключена.</summary>
     public async Task<SessionPrincipal?> FindSessionAsync(string token, CancellationToken ct = default)
@@ -506,12 +549,20 @@ public sealed class ServerStore : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         await using var connection = await OpenAsync(ct);
 
+        // 🔴 Обе выборки — из одного снимка базы. Без общей транзакции запись,
+        // зафиксированная между ними, попала бы во вторую выборку, а в первую
+        // нет: курсор ушёл бы за её номер, и пропущенное изменение первой
+        // таблицы с меньшим номером стенд не получил бы никогда. Отложенная
+        // транзакция только читает и очередь записи не держит (WAL).
+        await using var tx = connection.BeginTransaction(deferred: true);
+
         // Из каждой таблицы берётся до limit+1 записей, затем общий поток
         // режется по номеру. Курсор — номер последней отданной записи, поэтому
         // записи с номером за отрезом придут следующим запросом, а не потеряются.
         var users = new List<UserReplica>();
         await using (var command = connection.CreateCommand())
         {
+            command.Transaction = tx;
             command.CommandText = """
                 SELECT Id, Login, DisplayName, Role, IsActive, PinHash, Seq FROM User
                 WHERE Seq > $since ORDER BY Seq LIMIT $take;
@@ -532,6 +583,7 @@ public sealed class ServerStore : IDisposable
         var references = new List<ReferenceRecord>();
         await using (var command = connection.CreateCommand())
         {
+            command.Transaction = tx;
             command.CommandText = ReferenceSelect + " WHERE r.Seq > $since ORDER BY r.Seq LIMIT $take;";
             command.Parameters.AddWithValue("$since", since);
             command.Parameters.AddWithValue("$take", limit + 1);
@@ -541,6 +593,8 @@ public sealed class ServerStore : IDisposable
                 references.Add(ReadReference(reader));
             }
         }
+
+        await tx.CommitAsync(ct);
 
         var merged = users.Select(static u => u.Seq).Concat(references.Select(static r => r.Seq)).Order().ToList();
         var hasMore = merged.Count > limit;
@@ -559,6 +613,105 @@ public sealed class ServerStore : IDisposable
     // Хеш, по которому сверяется пароль несуществующего логина. Ни один
     // пароль ему не соответствует: строка соли и хеша случайна на каждый запуск.
     private static readonly string DummyHash = SecretHasher.Hash(Guid.NewGuid().ToString());
+
+    /// <summary>Наибольшее число неизвестных логинов, чей счёт неудач держится в памяти.</summary>
+    private const int MaxTrackedUnknownLogins = 10_000;
+
+    /// <summary>Учётка глазами входа.</summary>
+    private sealed record LoginRow(UserInfo Info, bool IsActive, string? PasswordHash, int FailedLogins, DateTimeOffset? LockedUntil)
+    {
+        public Guid Id => Info.Id;
+
+        public bool IsLockedAt(DateTimeOffset now) => LockedUntil is { } until && until > now;
+    }
+
+    private sealed class UnknownLogin
+    {
+        public int Failed;
+        public DateTimeOffset? LockedUntil;
+    }
+
+    private static async Task<LoginRow?> ReadLoginRowAsync(SqliteConnection connection, SqliteTransaction? tx, string normalizedLogin, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            SELECT Id, Login, DisplayName, Role, IsActive, PasswordHash, FailedLogins, LockedUntilUtc
+            FROM User WHERE LoginNormalized = $login;
+            """;
+        command.Parameters.AddWithValue("$login", normalizedLogin);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new LoginRow(
+            new UserInfo(Guid.Parse(reader.GetString(0)), reader.GetString(1), reader.GetString(2), reader.GetString(3)),
+            reader.GetInt64(4) != 0,
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.GetInt32(6),
+            reader.IsDBNull(7) ? null : ParseIso(reader.GetString(7)));
+    }
+
+    private bool IsUnknownLoginLocked(string normalizedLogin, DateTimeOffset now)
+    {
+        lock (_unknownLogins)
+        {
+            return _unknownLogins.TryGetValue(normalizedLogin, out var entry) && entry.LockedUntil is { } until && until > now;
+        }
+    }
+
+    /// <summary>
+    /// Засчитывает неудачу по неизвестному логину по тем же правилам, что
+    /// <c>User.FailedLogins</c>/<c>LockedUntilUtc</c> у известного.
+    /// </summary>
+    /// <returns><c>true</c> — логин этой неудачей заблокирован.</returns>
+    /// <remarks>
+    /// Счёт живёт в памяти: в базу неизвестные логины не пишутся, иначе любой
+    /// перебор раздувал бы её. Запись, равная отсутствию (неудач нет, блокировка
+    /// истекла), выбрасывается при переполнении без видимой разницы. Если и после
+    /// этого места нет — новый логин не учитывается: под массовым перебором с
+    /// многих адресов неразличимость слабеет, но память сервера не растёт.
+    /// </remarks>
+    private bool RegisterUnknownLoginFailure(string normalizedLogin, DateTimeOffset now)
+    {
+        lock (_unknownLogins)
+        {
+            if (!_unknownLogins.TryGetValue(normalizedLogin, out var entry))
+            {
+                if (_unknownLogins.Count >= MaxTrackedUnknownLogins)
+                {
+                    foreach (var stale in _unknownLogins
+                                 .Where(p => p.Value.Failed == 0 && !(p.Value.LockedUntil > now))
+                                 .Select(static p => p.Key)
+                                 .ToList())
+                    {
+                        _unknownLogins.Remove(stale);
+                    }
+
+                    if (_unknownLogins.Count >= MaxTrackedUnknownLogins)
+                    {
+                        return false;
+                    }
+                }
+
+                entry = new UnknownLogin();
+                _unknownLogins[normalizedLogin] = entry;
+            }
+
+            entry.Failed++;
+            if (entry.Failed >= MaxFailedLogins)
+            {
+                entry.Failed = 0;
+                entry.LockedUntil = now + LockoutDuration;
+                return true;
+            }
+
+            entry.LockedUntil = null;
+            return false;
+        }
+    }
 
     private const string UserDtoSelect = """
         SELECT Id, Login, DisplayName, Role, IsActive, PasswordHash IS NOT NULL, PinHash IS NOT NULL, CreatedUtc, UpdatedUtc

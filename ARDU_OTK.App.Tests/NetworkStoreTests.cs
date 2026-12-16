@@ -140,6 +140,33 @@ public sealed class NetworkStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Network_code_is_stored_with_the_network_in_one_transaction()
+    {
+        var code = NetworkSeal.NormalizeCode(NetworkSeal.GenerateCode())!;
+        var admin = await StoreAsync("admin");
+        await admin.CreateNetworkAsync(
+            new NetworkUser(Guid.NewGuid(), "admin", "Админ", OtkRoles.Admin, true, SecretHasher.Hash("admin-pass-1", 1000), null),
+            code);
+        await CreateReferenceAsync(admin, "Борт-А", "COMPASS_USE,1");
+        Assert.Equal(code, (await admin.GetNetworkStateAsync()).NetworkCode);
+
+        var stand = await StoreAsync("stand");
+        var file = await IssueAsync(admin);
+        var check = NetworkPackageFile.Verify(file, _trusted, (await stand.GetNetworkStateAsync()).ToAccepted());
+        await stand.ApplyNetworkSnapshotAsync(check.Snapshot!, Drafts(check.Snapshot!), code);
+
+        var state = await stand.GetNetworkStateAsync();
+        Assert.True(state.IsJoined);
+        Assert.Equal(code, state.NetworkCode);
+
+        // Отвергнутый пакет не меняет и код: он пишется только вместе с пакетом.
+        var other = NetworkSeal.NormalizeCode(NetworkSeal.GenerateCode())!;
+        await Assert.ThrowsAsync<CalibrationStoreException>(() =>
+            stand.ApplyNetworkSnapshotAsync(check.Snapshot!, Drafts(check.Snapshot!), other));
+        Assert.Equal(code, (await stand.GetNetworkStateAsync()).NetworkCode);
+    }
+
+    [Fact]
     public async Task Last_admin_cannot_be_demoted()
     {
         var admin = await AdminWithReferenceAsync("Борт-А", "COMPASS_USE,1");

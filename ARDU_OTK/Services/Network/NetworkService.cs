@@ -155,8 +155,10 @@ public sealed class NetworkService
             }
         }
 
-        var report = await _store.ApplyNetworkSnapshotAsync(snapshot, drafts).ConfigureAwait(false);
-        await _store.SetNetworkCodeAsync(NetworkSeal.NormalizeCode(code)!).ConfigureAwait(false);
+        // Код — в той же транзакции, что и пакет: иначе сбой между ними оставил
+        // бы стенд подключённым к сети без кода, которым открываются её пакеты.
+        var report = await _store.ApplyNetworkSnapshotAsync(snapshot, drafts, NetworkSeal.NormalizeCode(code)!)
+            .ConfigureAwait(false);
 
         // Сессия могла устареть: пользователя отключили или сменили ему роль.
         if (Session is { } current)
@@ -278,11 +280,8 @@ public sealed class NetworkService
 
         var admin = new NetworkUser(Guid.NewGuid(), login.Trim(), displayName.Trim(), OtkRoles.Admin, true,
             SecretHasher.Hash(password), null);
-        await Task.Run(async () =>
-        {
-            await _store.CreateNetworkAsync(admin).ConfigureAwait(false);
-            await _store.SetNetworkCodeAsync(NetworkSeal.NormalizeCode(NetworkSeal.GenerateCode())!).ConfigureAwait(false);
-        }).ConfigureAwait(false);
+        await Task.Run(() => _store.CreateNetworkAsync(admin, NetworkSeal.NormalizeCode(NetworkSeal.GenerateCode())!))
+            .ConfigureAwait(false);
 
         Session = admin;
         SessionChanged?.Invoke(this, EventArgs.Empty);
