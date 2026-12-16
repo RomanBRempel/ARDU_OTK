@@ -141,5 +141,18 @@
 
             <Frame x:Name="RootFrame" />
         </NavigationView>
+
+        <!--
+            Сообщения уровня окна: отказ перехода и перехваченные сбои. Не
+            модальные: модальный диалог поверх уже открытого падает сам.
+        -->
+        <InfoBar
+            x:Name="WindowBar"
+            Grid.Row="1"
+            MaxWidth="720"
+            Margin="24"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            IsOpen="False" />
     </Grid>
 </Window>

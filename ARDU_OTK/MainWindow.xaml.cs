@@ -116,21 +116,101 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (args.IsSettingsSelected)
+        if (_revertingSelection)
         {
-            RootFrame.Navigate(typeof(SettingsPage));
             return;
         }
 
         var tag = (args.SelectedItem as NavigationViewItem)?.Tag as string;
-        RootFrame.Navigate(tag switch
+        var target = args.IsSettingsSelected
+            ? typeof(SettingsPage)
+            : tag switch
+            {
+                "references" => typeof(ReferencesPage),
+                "osd" => typeof(OsdPage),
+                "tester" => typeof(TesterPage),
+                "runs" => typeof(RunsPage),
+                "network" => typeof(NetworkAdminPage),
+                _ => typeof(MainPage),
+            };
+
+        // Переход на ту же страницу её пересоздал бы — а с ней и всё, что она держит.
+        if (target == RootFrame.CurrentSourcePageType)
         {
-            "references" => typeof(ReferencesPage),
-            "osd" => typeof(OsdPage),
-            "tester" => typeof(TesterPage),
-            "runs" => typeof(RunsPage),
-            "network" => typeof(NetworkAdminPage),
-            _ => typeof(MainPage),
-        });
+            return;
+        }
+
+        if (NavigationBlockReason() is { } reason)
+        {
+            RevertSelection();
+            ShowNavigationBlocked(reason);
+            return;
+        }
+
+        RootFrame.Navigate(target);
+    }
+
+    /// <summary>Пункт меню возвращается к открытой странице, раз уход с неё не состоялся.</summary>
+    private bool _revertingSelection;
+
+    private void RevertSelection()
+    {
+        _revertingSelection = true;
+        try
+        {
+            RootNav.SelectedItem = RootFrame.CurrentSourcePageType == typeof(MainPage) ? StandItem : null;
+        }
+        finally
+        {
+            _revertingSelection = false;
+        }
+    }
+
+    /// <summary>
+    /// Почему с текущей страницы сейчас уходить нельзя; <c>null</c> — можно.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Приёмка (сессия, открытый прогон, собранные проверки) живёт в рабочем
+    /// экране, а страницы в кадре не кэшируются: переход пересоздаёт экран, и
+    /// новый ничего не знает о начатой приёмке. Сессия при этом остаётся в
+    /// AppServices и держит COM-порт, прогон в реестре — открытым, и стенд
+    /// застревает до перезапуска. Пока состояние приёмки не переехало из
+    /// страницы в службы (долг), уход с открытой приёмкой запрещён.
+    /// </remarks>
+    private string? NavigationBlockReason()
+    {
+        if (RootFrame.Content is MainPage page && page.NavigationBlockReason is { } reason)
+        {
+            return reason;
+        }
+
+        return AppServices.Instance.IsAcceptanceRunning
+            ? "Идёт приёмка: порт занят её сессией. Завершите приёмку на рабочем экране."
+            : null;
+    }
+
+    /// <summary>Сообщает оператору, что переход не выполнен и почему.</summary>
+    public void ShowNavigationBlocked(string reason) =>
+        ShowWindowMessage(InfoBarSeverity.Warning, "Переход недоступен", reason);
+
+    /// <summary>
+    /// Сообщает о перехваченном необработанном исключении.
+    /// </summary>
+    /// <remarks>
+    /// Не модальный диалог, а полоса в окне: ContentDialog поверх уже открытого
+    /// диалога бросает исключение сам, и сообщение о сбое порождало бы новый сбой.
+    /// </remarks>
+    public void ShowUnhandledError(Exception ex) =>
+        ShowWindowMessage(
+            InfoBarSeverity.Error,
+            "Внутренняя ошибка",
+            $"{ex.GetType().Name}: {ex.Message} Работа продолжается; подробности — в {App.CrashLogPath}.");
+
+    private void ShowWindowMessage(InfoBarSeverity severity, string title, string message)
+    {
+        WindowBar.Severity = severity;
+        WindowBar.Title = title;
+        WindowBar.Message = message;
+        WindowBar.IsOpen = true;
     }
 }

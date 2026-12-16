@@ -392,6 +392,35 @@ public sealed class StationSyncTests : IDisposable
     /// Свободные порты: штатные 47820/47821 может держать ARDU_OTK, запущенный
     /// на той же машине с включённым обменом.
     /// </summary>
+    [Fact]
+    public async Task Service_survives_unexpected_failure_and_reports_it()
+    {
+        // Реестр, закрытый под службой, бросает ObjectDisposedException — не
+        // сетевую ошибку и не ошибку реестра. Раньше такой отказ молча убивал
+        // фоновый цикл, а состояние оставалось прежним.
+        var store = new SqliteCalibrationStore(
+            AppPaths.ForInstallState(isInstalled: false, Path.Combine(_root, "disposed")), "test");
+        await store.InitializeAsync();
+        store.Dispose();
+
+        var (beaconPort, syncPort) = FreePorts();
+        var service = new StationSyncService(store, () => { }, beaconPort, syncPort);
+        service.Start();
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (service.State != SyncState.Failing && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.Equal(SyncState.Failing, service.State);
+        Assert.False(string.IsNullOrEmpty(service.LastError));
+
+        // Остановка при выходе не ждёт паузы до повтора и не теряет отмену.
+        var stop = service.DisposeAsync().AsTask();
+        Assert.Same(stop, await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(5))));
+    }
+
     private static (int Beacon, int Sync) FreePorts()
     {
         var tcp = new TcpListener(System.Net.IPAddress.Loopback, 0);

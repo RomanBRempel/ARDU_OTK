@@ -534,6 +534,11 @@ public sealed partial class MainPage : Page
     /// </remarks>
     private void OpenReferenceEditor()
     {
+        if (BlockNavigation())
+        {
+            return;
+        }
+
         _referencesExpanded = false;
         RenderExpansion();
 
@@ -551,7 +556,7 @@ public sealed partial class MainPage : Page
     /// </remarks>
     private void OnEditReferenceClick(object sender, RoutedEventArgs e)
     {
-        if (_selectedReference is not { } profile)
+        if (_selectedReference is not { } profile || BlockNavigation())
         {
             return;
         }
@@ -560,6 +565,34 @@ public sealed partial class MainPage : Page
         RenderExpansion();
 
         Frame.Navigate(typeof(ReferenceEditorPage), new ReferenceEditorArgs(_services, profile));
+    }
+
+    /// <summary>
+    /// Почему с рабочего экрана сейчас уходить нельзя; <c>null</c> — можно.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Сессия приёмки, открытый прогон и собранные проверки живут в этой
+    /// странице, а страница при переходе пересоздаётся. Уход посреди приёмки
+    /// бросал прогон открытым, а сессию — в AppServices с занятым COM-портом:
+    /// стенд оживал только перезапуском. Корневое исправление — перенести
+    /// состояние приёмки в службы — оставлено долгом; до тех пор уход закрыт.
+    /// </remarks>
+    public string? NavigationBlockReason =>
+        _acceptanceBusy || _session is not null || _runId != 0 || _services.IsAcceptanceRunning
+            ? "Идёт приёмка: уход с рабочего экрана бросил бы прогон открытым, а порт — занятым. "
+              + "Завершите приёмку кнопкой «Ребут и проверка» или отмените автоматическую часть."
+            : null;
+
+    /// <summary>Отказывает в переходе с объяснением, если уходить нельзя.</summary>
+    private bool BlockNavigation()
+    {
+        if (NavigationBlockReason is not { } reason)
+        {
+            return false;
+        }
+
+        (App.MainWindow as MainWindow)?.ShowNavigationBlocked(reason);
+        return true;
     }
 
     // --- Приёмка прямо на рабочем экране ------------------------------------
@@ -623,7 +656,62 @@ public sealed partial class MainPage : Page
 
     private readonly List<CheckResult> _runChecks = new();
 
-    private void OnUnitIdChanged(object sender, TextChangedEventArgs e) => RenderAll();
+    /// <summary>
+    /// UID платы, для которой введён номер борта; <c>null</c> — номер пуст или
+    /// введён, когда UID ещё не был известен.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Номер борта — свойство изделия на стапеле, а не стенда. Переживая смену
+    /// платы, он подписывал прогон следующей платы номером предыдущей, и история
+    /// изделия получала чужую сдачу.
+    /// </remarks>
+    private string? _unitIdBoardUid;
+
+    private void OnUnitIdChanged(object sender, TextChangedEventArgs e)
+    {
+        // Ввод номера при подключённой плате и есть подтверждение: номер — её.
+        _unitIdBoardUid = UnitIdBox.Text.Trim().Length == 0 ? null : CurrentBoardUid();
+        RenderAll();
+    }
+
+    private string? CurrentBoardUid() =>
+        _services.IsLinkConnected ? _services.ConnectedBoardUid : null;
+
+    /// <summary>
+    /// Сбрасывает номер борта, если на стапеле уже другая плата.
+    /// </summary>
+    /// <remarks>
+    /// Обрыв связи номер не трогает: переподключение той же платы (тот же UID)
+    /// продолжает работу с ней. Номер, введённый до того, как плата прислала
+    /// UID, закрепляется за первой опознанной платой.
+    /// </remarks>
+    /// <returns><c>true</c>, если номер сброшен.</returns>
+    private bool ReconcileUnitIdWithBoard()
+    {
+        var uid = CurrentBoardUid();
+        if (uid is null || UnitIdBox.Text.Trim().Length == 0)
+        {
+            return false;
+        }
+
+        if (_unitIdBoardUid is null)
+        {
+            _unitIdBoardUid = uid;
+            return false;
+        }
+
+        if (string.Equals(_unitIdBoardUid, uid, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        AppendLog(MavSeverity.Warning,
+            $"Подключена другая плата (UID {uid}): номер борта «{UnitIdBox.Text.Trim()}» относился к плате "
+          + $"{_unitIdBoardUid} и сброшен. Введите номер этого борта.");
+        _unitIdBoardUid = null;
+        UnitIdBox.Text = string.Empty;
+        return true;
+    }
 
     private void OnStartAcceptanceClick(object sender, RoutedEventArgs e)
     {
@@ -2385,9 +2473,15 @@ public sealed partial class MainPage : Page
         // 🔴 Без номера борта прогон не привязать к изделию, и история сдачи
         // превращается в список безымянных записей, по которому нельзя
         // ответить на единственный вопрос, ради которого реестр и ведётся.
+        ReconcileUnitIdWithBoard();
         if (UnitIdBox.Text.Trim().Length == 0)
         {
             problems.Add("не указан номер борта");
+        }
+        else if (CurrentBoardUid() is { } boardUid
+            && !string.Equals(_unitIdBoardUid, boardUid, StringComparison.Ordinal))
+        {
+            problems.Add("номер борта не подтверждён для этой платы");
         }
 
         if (problems.Count == 0)
@@ -2525,6 +2619,13 @@ public sealed partial class MainPage : Page
     {
         RenderHud();
         RenderPrecheck();
+
+        // UID приходит отдельным сообщением уже после того, как связь объявлена:
+        // смену платы замечают часы, а не событие о связи.
+        if (ReconcileUnitIdWithBoard())
+        {
+            RenderAll();
+        }
     }
 
     /// <summary>

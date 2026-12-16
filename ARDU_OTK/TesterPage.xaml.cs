@@ -122,9 +122,23 @@ public sealed partial class TesterPage : Page
         {
             ShowInfo(InfoBarSeverity.Warning, ex.Message);
         }
-        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or System.IO.IOException)
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
             // Нет сети или GitHub недоступен — остаётся скачанная ранее прошивка, если есть.
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            // Каталог скачанных прошивок занят или закрыт правами: прошивка не
+            // сохранена, но это не повод гасить страницу — работаем с тем, что есть.
+            ShowInfo(InfoBarSeverity.Warning, "Выпуск прошивки тестера не сохранён: " + ex.Message);
+        }
+        catch (Exception ex)
+        {
+            // Проверка идёт из обработчика загрузки страницы (async void): любое
+            // исключение отсюда погасило бы приложение. Проверка выпуска — фоновая
+            // забота, её отказ — предупреждение, а не авария.
+            App.LogError("TesterPage.CheckFirmwareRelease", ex);
+            ShowInfo(InfoBarSeverity.Warning, "Проверка выпуска прошивки тестера не удалась: " + ex.Message);
         }
 
         UpdateSelection();
@@ -161,6 +175,7 @@ public sealed partial class TesterPage : Page
             SyncState.Running => "Тестеры в Wi‑Fi появляются в списке сами.",
             SyncState.Disabled => "Тестеры в Wi‑Fi видны, когда включён обмен со станциями: Настройки → Обмен со станциями.",
             SyncState.NoNetwork => "Тестеры в Wi‑Fi видны, когда стенд в сети ОТК.",
+            SyncState.Failing => (_services.Sync.LastError ?? "Обмен со станциями дал сбой.") + " Повтор — автоматически.",
             _ => "Порт обмена со станциями занят: тестеров в Wi‑Fi не видно.",
         };
 

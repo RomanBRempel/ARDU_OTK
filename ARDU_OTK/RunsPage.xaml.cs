@@ -130,10 +130,33 @@ public sealed partial class RunsPage : Page
     /// </remarks>
     private const int Limit = 500;
 
+    /// <summary>Пауза после последнего нажатия, прежде чем фильтр уйдёт в реестр.</summary>
+    private static readonly TimeSpan FilterDebounce = TimeSpan.FromMilliseconds(300);
+
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _filterTimer;
+
+    /// <summary>
+    /// Номер последнего запроса к реестру.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Запросы на каждое нажатие завершаются в произвольном порядке: ответ на
+    /// «AB» мог прийти позже ответа на «ABC» и затереть его, и список под
+    /// фильтром «ABC» показывал прогоны чужих бортов. Применяется только ответ
+    /// на последний запрос.
+    /// </remarks>
+    private int _reloadGeneration;
+
     public RunsPage()
     {
         InitializeComponent();
+
+        _filterTimer = DispatcherQueue.CreateTimer();
+        _filterTimer.Interval = FilterDebounce;
+        _filterTimer.IsRepeating = false;
+        _filterTimer.Tick += async (_, _) => await ReloadAsync().ConfigureAwait(true);
+
         Loaded += async (_, _) => await ReloadAsync().ConfigureAwait(true);
+        Unloaded += (_, _) => _filterTimer.Stop();
     }
 
     public ObservableCollection<RunRow> Rows { get; } = new();
@@ -141,11 +164,17 @@ public sealed partial class RunsPage : Page
     private async void OnRefreshClick(object sender, RoutedEventArgs e) =>
         await ReloadAsync().ConfigureAwait(true);
 
-    private async void OnFilterChanged(object sender, TextChangedEventArgs e) =>
-        await ReloadAsync().ConfigureAwait(true);
+    private void OnFilterChanged(object sender, TextChangedEventArgs e)
+    {
+        // Перезапуск таймера: запрос уходит, когда оператор перестал печатать.
+        _filterTimer.Stop();
+        _filterTimer.Start();
+    }
 
     private async Task ReloadAsync()
     {
+        _filterTimer.Stop();
+        var generation = ++_reloadGeneration;
         var filter = UnitFilterBox.Text.Trim();
 
         try
@@ -153,6 +182,12 @@ public sealed partial class RunsPage : Page
             var runs = await _services.Store
                 .ListRunsAsync(filter.Length == 0 ? null : filter, Limit)
                 .ConfigureAwait(true);
+
+            if (generation != _reloadGeneration)
+            {
+                // Пока читали, ушёл более новый запрос — этот ответ устарел.
+                return;
+            }
 
             Rows.Clear();
             foreach (var run in runs)
@@ -184,6 +219,12 @@ public sealed partial class RunsPage : Page
         }
         catch (Exception ex)
         {
+            if (generation != _reloadGeneration)
+            {
+                // Отказ устаревшего запроса не важен: его ответ всё равно не был бы показан.
+                return;
+            }
+
             PageBar.Severity = InfoBarSeverity.Error;
             PageBar.Message = "Журнал не прочитан: " + ex.Message;
             PageBar.IsOpen = true;

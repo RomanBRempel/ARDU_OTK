@@ -1028,7 +1028,7 @@ public sealed class AcceptanceSession : IAsyncDisposable
         }
 
         progress?.Report(
-            $"Калибровка компаса по курсу {headingDeg:F1}° в точке {point.Lat:F5}, {point.Lon:F5} "
+            string.Create(CultureInfo.InvariantCulture, $"Калибровка компаса по курсу {headingDeg:F1}° в точке {point.Lat:F5}, {point.Lon:F5} ")
           + $"({(point.FromBoard ? "фикс борта" : "координаты стенда")}, FIXED_MAG_CAL_YAW)…");
 
         var result = await _link.SendCommandAsync(
@@ -1049,7 +1049,7 @@ public sealed class AcceptanceSession : IAsyncDisposable
         var orderChanged = !before.SequenceEqual(after);
 
         var note =
-            $"Компасы откалиброваны по курсу {headingDeg:F1}° в точке {point.Lat:F5}, {point.Lon:F5} "
+            string.Create(CultureInfo.InvariantCulture, $"Компасы откалиброваны по курсу {headingDeg:F1}° в точке {point.Lat:F5}, {point.Lon:F5} ")
           + (point.FromBoard
                 ? "по живому фиксу борта. "
                 : "по координатам рабочего места — фикса GPS у борта нет, и исправность приёмника "

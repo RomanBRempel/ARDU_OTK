@@ -169,21 +169,23 @@ public sealed partial class NetworkGatePage : Page
 
     private async void OnImportFileClick(object sender, RoutedEventArgs e)
     {
-        var picker = new Windows.Storage.Pickers.FileOpenPicker();
-
-        // Приложение unpackaged: пикеру обязательно нужно окно-владелец.
-        WinRT.Interop.InitializeWithWindow.Initialize(
-            picker,
-            WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
-        picker.FileTypeFilter.Add(".otknet");
-
-        if (await picker.PickSingleFileAsync() is not { } file)
-        {
-            return;
-        }
-
+        // Пикер — внутри RunAsync: его отказ (нет окна-владельца, сбой оболочки)
+        // в async void иначе ушёл бы мимо обработчика и погасил приложение.
         await RunAsync(async () =>
         {
+            var picker = new Windows.Storage.Pickers.FileOpenPicker();
+
+            // Приложение unpackaged: пикеру обязательно нужно окно-владелец.
+            WinRT.Interop.InitializeWithWindow.Initialize(
+                picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            picker.FileTypeFilter.Add(".otknet");
+
+            if (await picker.PickSingleFileAsync() is not { } file)
+            {
+                return;
+            }
+
             var result = await Network.ImportFileAsync(file.Path, CodeBox.Text).ConfigureAwait(true);
             Show(result.Message, result.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Success);
         }).ConfigureAwait(true);
@@ -195,19 +197,19 @@ public sealed partial class NetworkGatePage : Page
     /// </summary>
     private async void OnExportLocalClick(object sender, RoutedEventArgs e)
     {
-        var picker = new Windows.Storage.Pickers.FolderPicker();
-        WinRT.Interop.InitializeWithWindow.Initialize(
-            picker,
-            WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
-        picker.FileTypeFilter.Add("*");
-
-        if (await picker.PickSingleFolderAsync() is not { } folder)
-        {
-            return;
-        }
-
         await RunAsync(async () =>
         {
+            var picker = new Windows.Storage.Pickers.FolderPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(
+                picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            picker.FileTypeFilter.Add("*");
+
+            if (await picker.PickSingleFolderAsync() is not { } folder)
+            {
+                return;
+            }
+
             var references = await _services.LoadReferencesAsync().ConfigureAwait(true);
             var written = new List<string>();
             foreach (var reference in references)

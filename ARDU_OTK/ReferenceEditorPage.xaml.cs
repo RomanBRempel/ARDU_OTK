@@ -837,11 +837,41 @@ public sealed partial class ReferenceEditorPage : Page
             return;
         }
 
-        if (role.CannotMatch && chosen != ParameterControl.Uncontrolled
-            && !await ConfirmHazardousAsync(name, role))
+        // 🔴 Пока открыт вопрос о подтверждении, ползунок продолжает двигаться
+        // под пальцем и поднимает ValueChanged снова. Второй ContentDialog
+        // поверх открытого бросает исключение из async void и гасил приложение.
+        // Решение принимает первый вопрос; движения на время вопроса не в счёт —
+        // по ответу ползунок ставится туда, что решено.
+        if (_hazardDialogOpen)
         {
-            slider.Value = ParameterRoleRow.ToSliderIndex(role.Control);
+            if (!ReferenceEquals(slider, _hazardSlider))
+            {
+                slider.Value = ParameterRoleRow.ToSliderIndex(role.Control);
+            }
+
             return;
+        }
+
+        if (role.CannotMatch && chosen != ParameterControl.Uncontrolled)
+        {
+            bool confirmed;
+            _hazardDialogOpen = true;
+            _hazardSlider = slider;
+            try
+            {
+                confirmed = await ConfirmHazardousAsync(name, role);
+            }
+            finally
+            {
+                _hazardDialogOpen = false;
+                _hazardSlider = null;
+            }
+
+            if (!confirmed)
+            {
+                slider.Value = ParameterRoleRow.ToSliderIndex(role.Control);
+                return;
+            }
         }
 
         _roles = chosen == role.DefaultControl
@@ -852,6 +882,13 @@ public sealed partial class ReferenceEditorPage : Page
                 Justification: string.Empty,
                 CurrentAuthor(),
                 DateTimeOffset.UtcNow));
+
+        // Ползунок мог уехать, пока был открыт вопрос: ставится на решённое.
+        // Раскладка уже обновлена, так что это движение обработчик пропустит.
+        if (ParameterRoleRow.FromSliderIndex(slider.Value) != chosen)
+        {
+            slider.Value = ParameterRoleRow.ToSliderIndex(chosen);
+        }
 
         RefreshRoleCounters();
         UpdateGate();
@@ -983,6 +1020,12 @@ public sealed partial class ReferenceEditorPage : Page
         UpdateRolesBar(hazardous, visible + hidden + off);
     }
 
+    /// <summary>Открыт вопрос о возврате под контроль: второй ContentDialog поверх него не открывается.</summary>
+    private bool _hazardDialogOpen;
+
+    /// <summary>Ползунок, о котором задан открытый вопрос.</summary>
+    private Slider? _hazardSlider;
+
     /// <summary>Спрашивает подтверждение на возврат под контроль имени, которое совпасть не может.</summary>
     private async Task<bool> ConfirmHazardousAsync(string name, ParameterRole role)
     {
@@ -1002,7 +1045,16 @@ public sealed partial class ReferenceEditorPage : Page
             XamlRoot = XamlRoot,
         };
 
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        try
+        {
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            // Открыт чужой диалог: не спросили — значит, не подтвердили.
+            ShowError("Подтверждение не показано", ex);
+            return false;
+        }
     }
 
     /// <summary>Кто подписывает отступление. В правке автор эталона зафиксирован при заведении.</summary>

@@ -129,47 +129,13 @@ public static class TesterFirmwareFeed
         string? current,
         CancellationToken ct = default)
     {
-        using var listing = JsonDocument.Parse(await http.GetStringAsync(ReleasesApi, ct).ConfigureAwait(false));
-
-        // Самый новый выпуск прошивки новее текущей; черновики не в счёт.
-        (string Version, JsonElement Assets)? newest = null;
-        foreach (var release in listing.RootElement.EnumerateArray())
-        {
-            var tag = release.TryGetProperty("tag_name", out var t) ? t.GetString() : null;
-            if (tag is null || !tag.StartsWith(TagPrefix, StringComparison.Ordinal)
-                || (release.TryGetProperty("draft", out var draft) && draft.GetBoolean()))
-            {
-                continue;
-            }
-
-            var version = tag[TagPrefix.Length..];
-            if (!Version.TryParse(version, out _)
-                || (current is not null && Compare(version, current) <= 0)
-                || (newest is not null && Compare(version, newest.Value.Version) <= 0))
-            {
-                continue;
-            }
-
-            newest = (version, release.GetProperty("assets").Clone());
-        }
-
-        if (newest is null)
+        var listing = await http.GetStringAsync(ReleasesApi, ct).ConfigureAwait(false);
+        if (SelectNewest(listing, current) is not { } newest)
         {
             return null;
         }
 
-        var (newVersion, assets) = newest.Value;
-        var urls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var asset in assets.EnumerateArray())
-        {
-            var name = asset.GetProperty("name").GetString();
-            var url = asset.GetProperty("browser_download_url").GetString();
-            if (name is not null && url is not null)
-            {
-                urls[name] = url;
-            }
-        }
-
+        var (newVersion, urls) = newest;
         var target = Path.Combine(root, newVersion);
         var staging = Path.Combine(root, ".download-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
@@ -226,6 +192,79 @@ public static class TesterFirmwareFeed
         }
     }
 
+    /// <summary>
+    /// Самый новый выпуск прошивки новее <paramref name="current"/> в ответе
+    /// GitHub со списком выпусков; <c>null</c> — такого нет.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Ответ сети — чужие данные, и его форма не гарантирована: прокси,
+    /// страница ошибки, изменённый API. Нечитаемый ответ и нечитаемая запись
+    /// означают «годного выпуска нет», а не исключение: проверка выпуска идёт
+    /// из обработчика загрузки страницы, и сбой разбора там гасил приложение.
+    /// Черновики и записи без нужных полей пропускаются.
+    /// </remarks>
+    public static (string Version, IReadOnlyDictionary<string, string> Urls)? SelectNewest(string listing, string? current)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(listing);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            (string Version, JsonElement Assets)? newest = null;
+            foreach (var release in document.RootElement.EnumerateArray())
+            {
+                if (release.ValueKind != JsonValueKind.Object
+                    || !release.TryGetProperty("tag_name", out var t) || t.ValueKind != JsonValueKind.String
+                    || t.GetString() is not { } tag || !tag.StartsWith(TagPrefix, StringComparison.Ordinal)
+                    || (release.TryGetProperty("draft", out var draft) && draft.ValueKind != JsonValueKind.False)
+                    || !release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                var version = tag[TagPrefix.Length..];
+                if (!Version.TryParse(version, out _)
+                    || (current is not null && Compare(version, current) <= 0)
+                    || (newest is not null && Compare(version, newest.Value.Version) <= 0))
+                {
+                    continue;
+                }
+
+                newest = (version, assets);
+            }
+
+            if (newest is not { } found)
+            {
+                return null;
+            }
+
+            var urls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var asset in found.Assets.EnumerateArray())
+            {
+                if (asset.ValueKind == JsonValueKind.Object
+                    && asset.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String
+                    && asset.TryGetProperty("browser_download_url", out var url) && url.ValueKind == JsonValueKind.String)
+                {
+                    urls[name.GetString()!] = url.GetString()!;
+                }
+            }
+
+            return (found.Version, urls);
+        }
+    }
+
     /// <summary>Подпись описания: ECDSA P-256 / SHA-256, DER (так подписывает openssl).</summary>
     public static bool VerifySignature(byte[] data, byte[] signature, string publicKey)
     {
@@ -248,7 +287,7 @@ public static class TesterFirmwareFeed
         };
     }
 
-    private static async Task<byte[]> DownloadAsync(HttpClient http, Dictionary<string, string> urls, string name, CancellationToken ct)
+    private static async Task<byte[]> DownloadAsync(HttpClient http, IReadOnlyDictionary<string, string> urls, string name, CancellationToken ct)
     {
         if (!urls.TryGetValue(name, out var url))
         {
@@ -266,8 +305,14 @@ public static class TesterFirmwareFeed
         return bytes.Length > MaxFileBytes ? throw new TesterException($"Файл {name} в выпуске прошивки слишком велик.") : bytes;
     }
 
-    private static bool HashMatches(byte[] bytes, string expectedHex) =>
-        CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(expectedHex));
+    private static bool HashMatches(byte[] bytes, string expectedHex)
+    {
+        // Нечитаемый хеш в описании — несовпадение, а не исключение мимо проверки.
+        var expected = new byte[SHA256.HashSizeInBytes];
+        return Convert.FromHexString(expectedHex, expected, out _, out var written) == System.Buffers.OperationStatus.Done
+            && written == expected.Length
+            && CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), expected);
+    }
 
     private sealed record Manifest(
         string Version,

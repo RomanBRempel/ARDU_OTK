@@ -630,10 +630,16 @@ public sealed class AppServices
     public Task<FullParameterSet> ReadAllParametersAsync(
         IProgress<string>? progress = null,
         IProgress<ParameterProgress>? detail = null,
-        CancellationToken ct = default) => Task.Run(
+        CancellationToken ct = default) => ReadAllParametersAsync(_link, progress, detail, ct);
+
+    /// <summary>Снимает таблицу параметров по указанному каналу — тому, что вызывающий уже захватил.</summary>
+    private Task<FullParameterSet> ReadAllParametersAsync(
+        SerialVehicleLink? link,
+        IProgress<string>? progress,
+        IProgress<ParameterProgress>? detail,
+        CancellationToken ct) => Task.Run(
         async () =>
         {
-            var link = _link;
             if (link is not { IsConnected: true })
             {
                 throw new VehicleLinkException(
@@ -678,12 +684,18 @@ public sealed class AppServices
         var expected = reference.ParseParameters().Values;
         var roles = reference.ToRoleMap();
 
-        var board = await ReadAllParametersAsync(progress, null, ct).ConfigureAwait(false);
+        // 🔴 Канал захватывается один раз: таблица, UID и прошивка обязаны
+        // прийти от одной и той же платы. Повторное обращение к _link после
+        // чтения при переподключении посреди него приписывало параметры одной
+        // платы UID другой — отметка «совпал с эталоном» доставалась не тому борту.
+        var link = _link;
+        var uidBefore = link?.BoardUid;
+
+        var board = await ReadAllParametersAsync(link, progress, null, ct).ConfigureAwait(false);
 
         // UID читается после таблицы: AUTOPILOT_VERSION запрошен при
         // подключении и за время чтения тысячи имён успевает прийти.
-        var link = _link;
-        var uid = link?.BoardUid;
+        var uid = link!.BoardUid;
         if (string.IsNullOrEmpty(uid))
         {
             throw new VehicleLinkException(
@@ -691,9 +703,17 @@ public sealed class AppServices
               + "Переподключите борт и повторите.");
         }
 
+        if (!ReferenceEquals(link, _link)
+            || (!string.IsNullOrEmpty(uidBefore) && !string.Equals(uidBefore, uid, StringComparison.Ordinal)))
+        {
+            throw new VehicleLinkException(
+                "Связь с бортом сменилась во время предпроверки: таблицу и UID нельзя уверенно отнести "
+              + "к одной плате. Отметка не записана — повторите предпроверку.");
+        }
+
         var plan = ParameterTransfer.Plan(expected, board.Values, roles);
         var node = await Task.Run(() => Store.GetNodeIdAsync(ct), ct).ConfigureAwait(false);
-        var record = StationPrecheck.Evaluate(plan, reference, link!.FirmwareBanner, uid, node, DateTimeOffset.UtcNow);
+        var record = StationPrecheck.Evaluate(plan, reference, link.FirmwareBanner, uid, node, DateTimeOffset.UtcNow);
 
         var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
         if (PrecheckSignature.DeriveKey(network.NetworkCode) is { } key)

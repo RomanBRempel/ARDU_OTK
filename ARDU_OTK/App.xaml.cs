@@ -52,12 +52,63 @@ public partial class App : Application
         // Необработанное исключение в WinUI гасит процесс без следов: Windows
         // показывает только 0xC000027B. Пишем причину в файл, иначе на цеховом
         // ПК разобраться невозможно.
-        UnhandledException += (_, e) =>
+        UnhandledException += OnUnhandledException;
+
+        // Брошенные задачи (`_ = SomethingAsync()`) процесс не гасят, но и следов
+        // не оставляют: причина отказа пропадала бы молча.
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogError("UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
+    }
+
+    /// <summary>Окно создано и показано: дальше исключения UI не гасят процесс.</summary>
+    private static volatile bool _started;
+
+    /// <summary>
+    /// Политика необработанных исключений.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 🔴 Обработчики событий в WinUI — <c>async void</c>, и любое исключение,
+    /// упущенное в одном из них, доходит сюда. Гасить из-за него весь процесс
+    /// значит бросать борт посреди приёмки с открытым портом и незакрытым
+    /// прогоном: сбой одной кнопки оборачивался перезапуском стенда.
+    /// </para>
+    /// <para>
+    /// Поэтому после запуска исключение пишется в журнал, оператору показывается
+    /// сообщение в окне (не модальное — модальный диалог мог бы столкнуться с
+    /// уже открытым и сам упасть), а процесс продолжает работу. До запуска окна
+    /// исключение по-прежнему фатально: продолжать с недостроенным окном нечем.
+    /// </para>
+    /// </remarks>
+    private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        if (!_started)
         {
             LogFatal("UnhandledException", e.Exception);
             e.Handled = false;
-        };
+            return;
+        }
+
+        LogError("UnhandledException", e.Exception);
+        e.Handled = true;
+
+        try
+        {
+            (_window as MainWindow)?.ShowUnhandledError(e.Exception);
+        }
+        catch (Exception ex)
+        {
+            // Показ сообщения — вспомогательный. Его отказ не должен поднимать
+            // новое необработанное исключение поверх исходного.
+            LogError("ShowUnhandledError", ex);
+        }
     }
+
+    /// <summary>Пишет перехваченную, но неожиданную ошибку в тот же журнал, что и аварии.</summary>
+    internal static void LogError(string context, Exception? ex) => LogFatal(context, ex);
 
     /// <summary>Путь к журналу аварий. Рядом с данными, а не в каталоге установки.</summary>
     internal static string CrashLogPath => System.IO.Path.Combine(
@@ -96,6 +147,7 @@ public partial class App : Application
 
             _window = new MainWindow();
             _window.Activate();
+            _started = true;
         }
         catch (Exception ex)
         {
