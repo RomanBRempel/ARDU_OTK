@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <algorithm>
 #include <string.h>
+#include <vector>
 
 #include "otk_util.h"
 
@@ -12,6 +13,12 @@ namespace {
 constexpr const char *kRefFile = "/ref.txt";
 constexpr const char *kRefTmp = "/ref.tmp";
 constexpr const char *kQueueDir = "/q";
+// Отметка пишется сюда и переносится в очередь целиком: файл в /q либо
+// полный, либо его нет. Вне /q — недописанный не попадает в счёт очереди.
+constexpr const char *kQueueTmp = "/q.tmp";
+// Нечитаемые файлы очереди (сбой питания посреди записи до этой правки,
+// порча флеша) — сюда, для разбора, а не в вечный хвост очереди.
+constexpr const char *kBadDir = "/bad";
 constexpr const char *kNvs = "otk";
 
 // Поля заголовка эталона пишутся через табуляцию: знак табуляции и перевод
@@ -36,6 +43,7 @@ bool OtkStore::begin() {
     if (!LittleFS.exists(kQueueDir)) {
         LittleFS.mkdir(kQueueDir);
     }
+    LittleFS.remove(kQueueTmp);
 
     Preferences prefs;
     prefs.begin(kNvs, false);
@@ -53,6 +61,10 @@ bool OtkStore::begin() {
     prefs.end();
 
     loadReference();
+
+    // Уборка до первого счёта очереди: oldest() уносит нечитаемые файлы в /bad.
+    QueuedRecord probe;
+    oldest(probe);
 
     Serial.printf("[STORE] boot=%lu reference=%s key=%s queue=%u\n",
                   static_cast<unsigned long>(boot_id_),
@@ -369,12 +381,16 @@ bool OtkStore::enqueue(QueuedRecord &rec) {
     doc["seq"] = rec.seq;
 
     String path = String(kQueueDir) + "/" + rec.id + ".json";
-    File f = LittleFS.open(path, "w");
+    File f = LittleFS.open(kQueueTmp, "w");
     if (!f) {
         return false;
     }
-    serializeJson(doc, f);
+    const size_t written = serializeJson(doc, f);
     f.close();
+    if (written == 0 || !LittleFS.rename(kQueueTmp, path)) {
+        LittleFS.remove(kQueueTmp);
+        return false;
+    }
     return true;
 }
 
@@ -419,12 +435,32 @@ bool OtkStore::oldest(QueuedRecord &rec) {
     }
 
     bool found = false;
+    std::vector<String> broken;
     for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
         QueuedRecord candidate;
-        if (readRecord(f, candidate) && (!found || candidate.seq < rec.seq)) {
+        if (!readRecord(f, candidate)) {
+            broken.push_back(f.name());
+            continue;
+        }
+        if (!found || candidate.seq < rec.seq) {
             rec = candidate;
             found = true;
         }
+    }
+    dir.close();
+
+    // Нечитаемый файл никто не подтвердит (ack): оставленный в /q, он навсегда
+    // держал бы счёт очереди выше нуля. Переносится после обхода — каталог
+    // не меняется, пока его читают.
+    if (!broken.empty() && !LittleFS.exists(kBadDir)) {
+        LittleFS.mkdir(kBadDir);
+    }
+    for (const String &name : broken) {
+        const String from = String(kQueueDir) + "/" + name;
+        const String to = String(kBadDir) + "/" + name;
+        LittleFS.remove(to);
+        const bool moved = LittleFS.rename(from, to) || LittleFS.remove(from);
+        Serial.printf("[STORE] unreadable queue file %s %s\n", name.c_str(), moved ? "moved to /bad" : "NOT removed");
     }
     return found;
 }

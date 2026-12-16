@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace ARDU_OTK.Services.Tester;
 
@@ -37,6 +38,24 @@ public static class TesterFrame
         var json = line[Prefix.Length..star];
         return string.Equals(Crc(json), line[(star + 1)..], StringComparison.Ordinal) ? json : null;
     }
+
+    /// <summary>
+    /// <c>seq</c> ответа; <c>null</c> — поля нет либо оно не целое число.
+    /// </summary>
+    /// <remarks>
+    /// Поля ответа читаются только так, без <c>GetValue</c>: тот бросает на значении
+    /// не того типа, а исключение из разбора строки останавливало чтение порта.
+    /// </remarks>
+    public static long? Seq(JsonObject response) =>
+        response["seq"] is JsonValue value && value.TryGetValue<long>(out var seq) ? seq : null;
+
+    /// <summary>Тестер подтвердил команду: <c>"ok": true</c>; иное значение или тип — отказ.</summary>
+    public static bool IsOk(JsonObject response) =>
+        response["ok"] is JsonValue value && value.TryGetValue<bool>(out var ok) && ok;
+
+    /// <summary>Текст отказа тестера; <c>null</c> — поля нет, оно пустое или не строка.</summary>
+    public static string? Error(JsonObject response) =>
+        response["error"] is JsonValue value && value.TryGetValue<string>(out var error) && error.Length > 0 ? error : null;
 
     /// <summary>CRC-32 IEEE (как zlib) байт UTF-8, 8 hex-знаков в верхнем регистре.</summary>
     public static string Crc(string json) =>

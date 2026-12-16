@@ -8,6 +8,9 @@
 
 namespace {
 constexpr uint32_t kIdleTimeoutMs = 30000;
+// Столько новое соединение ждёт в стороне своей первой подписанной строки.
+// Станция шлёт запрос сразу за приветствием тестера.
+constexpr uint32_t kAuthTimeoutMs = 5000;
 
 bool hmacHex(const uint8_t *key, const char *nonce, const char *marker, const char *json, size_t json_len,
              char out[65]) {
@@ -47,18 +50,25 @@ void OtkRemote::begin(OtkStore &store, OtkProtocol &protocol) {
     protocol_ = &protocol;
 }
 
-void OtkRemote::drop() {
-    if (client_) {
-        client_.stop();
+void OtkRemote::drop(Session &s) {
+    if (s.client) {
+        s.client.stop();
     }
-    line_len_ = 0;
-    overflow_ = false;
+    const bool was_open = s.open;
+    s.open = false;
+    s.line_len = 0;
+    s.overflow = false;
+    // Обновление прошивки, начатое по этому сеансу, продолжить уже некому.
+    if (was_open && &s == active_) {
+        protocol_->channelDropped(true);
+    }
 }
 
 void OtkRemote::update(bool connected) {
     if (!connected || !store_->hasKey()) {
         if (listening_) {
-            drop();
+            drop(*pending_);
+            drop(*active_);
             server_.end();
             listening_ = false;
         }
@@ -73,40 +83,49 @@ void OtkRemote::update(bool connected) {
     }
 
     accept();
-    if (!client_ || !client_.connected()) {
-        return;
+
+    if (pending_->open) {
+        if (!pending_->client.connected() || otk::since(millis(), pending_->last_rx_ms) >= kAuthTimeoutMs) {
+            drop(*pending_);
+        } else {
+            pump(*pending_);
+        }
     }
 
-    if (millis() - last_rx_ms_ >= kIdleTimeoutMs) {
-        drop();
-        return;
+    if (active_->open) {
+        if (!active_->client.connected() || otk::since(millis(), active_->last_rx_ms) >= kIdleTimeoutMs) {
+            drop(*active_);
+        } else {
+            pump(*active_);
+        }
     }
+}
 
-    while (client_.available() > 0) {
-        const int c = client_.read();
+void OtkRemote::pump(Session &s) {
+    while (s.open && s.client.available() > 0) {
+        const int c = s.client.read();
         if (c < 0) {
             break;
         }
-        last_rx_ms_ = millis();
+        if (&s == active_) {
+            s.last_rx_ms = millis();
+        }
         if (c == '\r') {
             continue;
         }
         if (c == '\n') {
-            if (!overflow_) {
-                line_[line_len_] = '\0';
-                handleLine();
+            if (!s.overflow) {
+                s.line[s.line_len] = '\0';
+                handleLine(s);
             }
-            line_len_ = 0;
-            overflow_ = false;
-            if (!client_) {
-                return;
-            }
+            s.line_len = 0;
+            s.overflow = false;
             continue;
         }
-        if (line_len_ + 1 < kLineMax) {
-            line_[line_len_++] = static_cast<char>(c);
+        if (s.line_len + 1 < kLineMax) {
+            s.line[s.line_len++] = static_cast<char>(c);
         } else {
-            overflow_ = true;
+            s.overflow = true;
         }
     }
 }
@@ -117,76 +136,90 @@ void OtkRemote::accept() {
         return;
     }
 
-    // Одно соединение за раз: новая станция вытесняет прежнюю, а не ждёт её тайм-аута.
-    drop();
-    client_ = incoming;
-    client_.setNoDelay(true);
+    // Одно ожидающее соединение: новое вытесняет прежнее ожидающее, но не
+    // действующий сеанс — тот уступит только подписанной строке (handleLine).
+    drop(*pending_);
+    Session &s = *pending_;
+    s.client = incoming;
+    s.client.setNoDelay(true);
+    s.open = true;
 
     uint8_t random[16];
     esp_fill_random(random, sizeof(random));
     for (int i = 0; i < 16; ++i) {
-        snprintf(nonce_ + i * 2, 3, "%02X", random[i]);
+        snprintf(s.nonce + i * 2, 3, "%02X", random[i]);
     }
-    last_seq_ = -1;
-    last_rx_ms_ = millis();
+    s.last_seq = -1;
+    s.last_rx_ms = millis();
 
     JsonDocument hello;
-    hello["nonce"] = nonce_;
+    hello["nonce"] = s.nonce;
     hello["mac"] = otk::deviceMac();
     String text;
     serializeJson(hello, text);
-    client_.print(text);
-    client_.print('\n');
-    Serial.printf("[REMOTE] station %s connected\n", client_.remoteIP().toString().c_str());
+    s.client.print(text);
+    s.client.print('\n');
+    Serial.printf("[REMOTE] station %s connected\n", s.client.remoteIP().toString().c_str());
 }
 
-void OtkRemote::handleLine() {
-    const char *star = strrchr(line_, '*');
+void OtkRemote::handleLine(Session &s) {
+    const char *star = strrchr(s.line, '*');
     if (star == nullptr || strlen(star + 1) != 64) {
-        drop();
+        drop(s);
         return;
     }
 
-    const size_t json_len = static_cast<size_t>(star - line_);
+    const size_t json_len = static_cast<size_t>(star - s.line);
     char expected[65];
-    if (!hmacHex(store_->key(), nonce_, "\n", line_, json_len, expected) ||
+    if (!hmacHex(store_->key(), s.nonce, "\n", s.line, json_len, expected) ||
         !equalFixedTime(expected, star + 1, 64)) {
         // Чужая подпись: ключ другой сети или подделка. Разговор окончен.
         Serial.println("[REMOTE] bad signature, connection dropped");
-        drop();
+        drop(s);
         return;
     }
 
     JsonDocument req;
-    if (deserializeJson(req, line_, json_len) != DeserializationError::Ok) {
-        drop();
+    if (deserializeJson(req, s.line, json_len) != DeserializationError::Ok) {
+        drop(s);
         return;
     }
 
     const int64_t seq = req["seq"] | static_cast<int64_t>(-1);
-    if (seq <= last_seq_) {
+    if (seq <= s.last_seq) {
         Serial.println("[REMOTE] replayed request, connection dropped");
-        drop();
+        drop(s);
         return;
     }
-    last_seq_ = seq;
+    s.last_seq = seq;
+
+    if (&s == pending_) {
+        // Новая станция подтвердила ключ сети: теперь она вытесняет прежнюю,
+        // а не ждёт её тайм-аута.
+        drop(*active_);
+        Session *const previous = active_;
+        active_ = pending_;
+        pending_ = previous;
+        s.last_rx_ms = millis();
+        Serial.printf("[REMOTE] station %s authenticated\n", s.client.remoteIP().toString().c_str());
+    }
 
     JsonDocument resp;
     resp["seq"] = seq;
     protocol_->dispatch(req, resp, true);
-    reply(resp);
+    reply(s, resp);
 }
 
-void OtkRemote::reply(JsonDocument &resp) {
+void OtkRemote::reply(Session &s, JsonDocument &resp) {
     String json;
     serializeJson(resp, json);
     char mac[65];
-    if (!hmacHex(store_->key(), nonce_, "\nr\n", json.c_str(), json.length(), mac)) {
-        drop();
+    if (!hmacHex(store_->key(), s.nonce, "\nr\n", json.c_str(), json.length(), mac)) {
+        drop(s);
         return;
     }
-    client_.print(json);
-    client_.print('*');
-    client_.print(mac);
-    client_.print('\n');
+    s.client.print(json);
+    s.client.print('*');
+    s.client.print(mac);
+    s.client.print('\n');
 }

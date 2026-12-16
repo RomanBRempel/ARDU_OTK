@@ -57,25 +57,45 @@ public sealed class TesterLink : ITesterChannel
 
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(3);
 
-    private readonly SerialPort _port;
+    /// <summary>
+    /// Столько ошибок чтения подряд — и порт считается потерянным. Выдернутый
+    /// USB-CDC оставляет <see cref="SerialPort.IsOpen"/> истинным, и без предела
+    /// чтение крутилось бы по ошибке вечно.
+    /// </summary>
+    public const int MaxReadErrors = 10;
+
+    private readonly SerialPort? _port;
+    private readonly Stream _stream;
+    private readonly string _name;
     private readonly CancellationTokenSource _stop = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Task _reader;
     private long _seq;
 
+    /// <summary>Почему канал закрыт; <c>null</c> — канал жив.</summary>
+    private volatile string? _closed;
+
     private TesterLink(SerialPort port)
+        : this(port, port.BaseStream, port.PortName)
+    {
+    }
+
+
+    private TesterLink(SerialPort? port, Stream stream, string name)
     {
         _port = port;
+        _stream = stream;
+        _name = name;
         _reader = Task.Run(ReadLoopAsync);
     }
 
     /// <summary>Строка журнала тестера (не кадр протокола). Приходит из фонового потока.</summary>
     public event EventHandler<string>? LogLine;
 
-    public string PortName => _port.PortName;
+    public string PortName => _name;
 
-    public string Where => _port.PortName;
+    public string Where => _name;
 
     /// <summary>Открывает порт тестера.</summary>
     /// <exception cref="TesterException">Порт не открылся.</exception>
@@ -107,6 +127,20 @@ public sealed class TesterLink : ITesterChannel
     }
 
     /// <summary>
+    /// Канал поверх готового потока байтов порта — проверка чтения без COM-порта.
+    /// </summary>
+    /// <remarks>
+    /// Фабрика, а не <c>InternalsVisibleTo</c>: тот открыл бы тестам и внутренние
+    /// типы, которые WindowsAppSDK генерирует в обе сборки (CS0436).
+    /// </remarks>
+    public static TesterLink Over(Stream stream, string name)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return new TesterLink(null, stream, name);
+    }
+
+    /// <summary>
     /// Отправляет команду и ждёт ответ с тем же <c>seq</c>. Отказ тестера — исключение.
     /// </summary>
     /// <param name="request">Поля команды, включая <c>cmd</c>; <c>seq</c> ставится здесь.</param>
@@ -133,18 +167,22 @@ public sealed class TesterLink : ITesterChannel
 
                 try
                 {
+                    // После записи в _pending: закрытие канала либо видно здесь,
+                    // либо застаёт запрос в _pending и завершает его отказом.
+                    if (_closed is { } closed)
+                    {
+                        throw new TesterException(closed);
+                    }
+
                     var line = TesterFrame.Encode(request.ToJsonString()) + "\n";
                     var bytes = Encoding.UTF8.GetBytes(line);
-                    await _port.BaseStream.WriteAsync(bytes, ct).ConfigureAwait(false);
-                    await _port.BaseStream.FlushAsync(ct).ConfigureAwait(false);
+                    await _stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+                    await _stream.FlushAsync(ct).ConfigureAwait(false);
 
                     var response = await tcs.Task.WaitAsync(timeout ?? DefaultTimeout, ct).ConfigureAwait(false);
-                    if (response["ok"]?.GetValue<bool>() != true)
+                    if (!TesterFrame.IsOk(response))
                     {
-                        throw new TesterException(
-                            response["error"]?.GetValue<string>() is { Length: > 0 } error
-                                ? error
-                                : $"Тестер отклонил команду {cmd}.");
+                        throw new TesterException(TesterFrame.Error(response) ?? $"Тестер отклонил команду {cmd}.");
                     }
 
                     return response;
@@ -188,21 +226,48 @@ public sealed class TesterLink : ITesterChannel
         var buffer = new byte[4096];
         var line = new MemoryStream();
         var ct = _stop.Token;
+        var errors = 0;
 
         while (!ct.IsCancellationRequested)
         {
             int read;
             try
             {
-                read = await _port.BaseStream.ReadAsync(buffer, ct).ConfigureAwait(false);
+                read = await _stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+                errors = 0;
             }
             catch (OperationCanceledException)
             {
                 return;
             }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+            catch (TimeoutException)
             {
-                if (!_port.IsOpen)
+                // Тестер молчит дольше ReadTimeout — порт исправен.
+                errors = 0;
+                continue;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+            {
+                if (_port is { IsOpen: false } || ex is ObjectDisposedException)
+                {
+                    Close($"Порт {_name} закрыт.");
+                    return;
+                }
+
+                if (++errors >= MaxReadErrors)
+                {
+                    Close($"Порт {_name} недоступен: {ex.Message}");
+                    Report($"[ARDU_OTK] Чтение порта {_name} остановлено после {errors} ошибок подряд: {ex.Message}");
+                    return;
+                }
+
+                // Выдернутый USB-CDC отвечает ошибкой мгновенно: без паузы цикл
+                // занимал бы ядро целиком.
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(50 * errors, 1000)), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
                 {
                     return;
                 }
@@ -220,8 +285,18 @@ public sealed class TesterLink : ITesterChannel
                 var b = buffer[i];
                 if (b == (byte)'\n')
                 {
-                    HandleLine(Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length).TrimEnd('\r'));
+                    var text = Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length).TrimEnd('\r');
                     line.SetLength(0);
+                    try
+                    {
+                        HandleLine(text);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Одна непонятная строка (или сбой подписчика журнала) не должна
+                        // останавливать чтение: иначе все следующие запросы ждут таймаута.
+                        Report($"[ARDU_OTK] Строка тестера пропущена ({ex.GetType().Name}: {ex.Message}).");
+                    }
                 }
                 else if (line.Length < 64 * 1024)
                 {
@@ -253,9 +328,35 @@ public sealed class TesterLink : ITesterChannel
             return;
         }
 
-        if (response?["seq"]?.GetValue<long>() is { } seq && _pending.TryRemove(seq, out var tcs))
+        if (response is not null && TesterFrame.Seq(response) is { } seq && _pending.TryRemove(seq, out var tcs))
         {
             tcs.TrySetResult(response);
+        }
+    }
+
+    /// <summary>Канал больше не читает: ждущие запросы и все следующие получают отказ сразу.</summary>
+    private void Close(string reason)
+    {
+        _closed ??= reason;
+        foreach (var seq in _pending.Keys)
+        {
+            if (_pending.TryRemove(seq, out var tcs))
+            {
+                tcs.TrySetException(new TesterException(reason));
+            }
+        }
+    }
+
+    /// <summary>Служебная строка в журнал; сбой подписчика не останавливает чтение.</summary>
+    private void Report(string text)
+    {
+        try
+        {
+            LogLine?.Invoke(this, text);
+        }
+        catch (Exception)
+        {
+            // Журнал — подсказка оператору; чтение важнее.
         }
     }
 
@@ -264,7 +365,14 @@ public sealed class TesterLink : ITesterChannel
         await _stop.CancelAsync().ConfigureAwait(false);
         try
         {
-            _port.Close();
+            if (_port is not null)
+            {
+                _port.Close();
+            }
+            else
+            {
+                _stream.Dispose();
+            }
         }
         catch (IOException)
         {
@@ -280,7 +388,7 @@ public sealed class TesterLink : ITesterChannel
             // Чтение завершается закрытием порта; его исход здесь не важен.
         }
 
-        _port.Dispose();
+        _port?.Dispose();
         _stop.Dispose();
         _gate.Dispose();
     }

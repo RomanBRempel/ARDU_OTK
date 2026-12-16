@@ -163,15 +163,14 @@ public sealed class TesterNetLink : ITesterChannel
             }
 
             if (JsonNode.Parse(answer[..star]) is not JsonObject response
-                || response["seq"]?.GetValue<long>() != seq)
+                || TesterFrame.Seq(response) != seq)
             {
                 throw new TesterException($"Тестер {Where} ответил не на ту команду.");
             }
 
-            if (response["ok"]?.GetValue<bool>() != true)
+            if (!TesterFrame.IsOk(response))
             {
-                throw new TesterException(
-                    response["error"]?.GetValue<string>() is { Length: > 0 } error ? error : $"Тестер отклонил команду {cmd}.");
+                throw new TesterException(TesterFrame.Error(response) ?? $"Тестер отклонил команду {cmd}.");
             }
 
             return response;
