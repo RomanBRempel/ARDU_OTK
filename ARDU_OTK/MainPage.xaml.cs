@@ -608,6 +608,18 @@ public sealed partial class MainPage : Page
     private bool _acceptanceBusy;
     private bool _diffAccepted;
 
+    /// <summary>Сверка параметров после переноса и перезагрузки выполнена — критерию есть на что опереться.</summary>
+    private bool _paramsCompared;
+
+    /// <summary>Сверка скриптов выполнена.</summary>
+    private bool _scriptsCompared;
+
+    /// <summary>Почему сверка скриптов не выполнена; <c>null</c> — не было сбоя.</summary>
+    private string? _scriptsFailure;
+
+    /// <summary>Скриптов в эталоне — для протокола.</summary>
+    private int _scriptsExpected;
+
     /// <summary>
     /// Открытый прогон в реестре. <c>0</c> — прогон не открыт.
     /// </summary>
@@ -655,6 +667,10 @@ public sealed partial class MainPage : Page
         SetAcceptanceBusy(true);
         Differences.Clear();
         _diffAccepted = false;
+        _paramsCompared = false;
+        _scriptsCompared = false;
+        _scriptsFailure = null;
+        _scriptsExpected = 0;
 
         CompareCountsPanel.Visibility = Visibility.Collapsed;
         CompareActionsPanel.Visibility = Visibility.Collapsed;
@@ -804,6 +820,7 @@ public sealed partial class MainPage : Page
 
             CompareStateText.Text = "Повторная сверка после перезагрузки…";
             var after = await _session.CompareAsync(expected, roles, progress, ct, detail).ConfigureAwait(true);
+            _paramsCompared = true;
             await LoadCompassIdentityAsync().ConfigureAwait(true);
 
             var compareVerdict = after.IsClean
@@ -1283,6 +1300,8 @@ public sealed partial class MainPage : Page
         }
 
         ScriptDiffs.Clear();
+        _scriptsCompared = false;
+        _scriptsFailure = null;
 
         try
         {
@@ -1307,6 +1326,9 @@ public sealed partial class MainPage : Page
                 ScriptDiffs.Add(new ScriptDifferenceRow(script));
             }
 
+            _scriptsCompared = true;
+            _scriptsExpected = expected.Count;
+
             ScriptsStateText.Text = expected.Count == 0 && differences.Count == 0
                 ? "Эталон без скриптов, и на борту их нет."
                 : differences.Count == 0
@@ -1317,6 +1339,7 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
+            _scriptsFailure = ex.Message;
             ScriptsStateText.Text = "Скрипты не сверены: " + ex.Message;
             AppendLog(MavSeverity.Error, "Сверка скриптов не выполнена: " + ex.Message);
         }
@@ -1572,7 +1595,10 @@ public sealed partial class MainPage : Page
             var readiness = await _session.CheckArmReadinessAsync(progress, CancellationToken.None)
                 .ConfigureAwait(true);
 
-            AppendLog(readiness.Ready ? MavSeverity.Info : MavSeverity.Error, readiness.Detail);
+            // Готовность к взведению — справка, а не вердикт: в помещении и
+            // без радио борт законно не взводится. Поэтому строка журнала —
+            // предупреждение, а не ошибка.
+            AppendLog(readiness.Ready ? MavSeverity.Info : MavSeverity.Warning, readiness.Detail);
 
             // 🔴 Слово прошивки о калибровке важнее нашего вывода по
             // параметрам. Наш вывод — это признаки калиброванности, а прошивка
@@ -1600,20 +1626,52 @@ public sealed partial class MainPage : Page
                 AppendLog(MavSeverity.Warning, "Мешает взведению: " + blocker);
             }
 
-            ReadyBar.Severity = readiness.Ready ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-            ReadyBar.Message = readiness.Ready
-                ? "ГОДЕН: борт готов быть взведённым."
-                : readiness.Detail;
+            // 🔴 Вердикт ОТК — не «даст ли борт взвестись», а критерии
+            // изделия: эталон (параметры и скрипты), откалиброванный компас,
+            // отвечающие датчики. Решает их одна функция; остальные сообщения
+            // прошивки уходят в протокол строкой, которая на вердикт не влияет.
+            var verdict = AcceptanceVerdict.Decide(
+                AcceptanceVerdict.CheckParameters(
+                    _paramsCompared,
+                    Differences.Where(static d => !d.IsResolved).Select(static d => d.Name).ToArray(),
+                    _diffAccepted),
+                AcceptanceVerdict.CheckScripts(
+                    _scriptsCompared,
+                    _scriptsFailure,
+                    _scriptsExpected,
+                    ScriptDiffs.Where(static r => !r.IsResolved).Select(static r => r.Path).ToArray()),
+                readiness.Report,
+                readiness.Blockers);
 
-            await RecordCheckAsync(
-                "arm.readiness",
-                "Готовность к взведению",
-                readiness.Ready ? CheckOutcome.Pass : CheckOutcome.Fail,
-                readiness.Detail).ConfigureAwait(true);
+            foreach (var check in verdict.Checks)
+            {
+                AppendLog(
+                    check.Outcome switch
+                    {
+                        CheckOutcome.Pass => MavSeverity.Info,
+                        CheckOutcome.Fail => MavSeverity.Error,
+                        _ => MavSeverity.Warning,
+                    },
+                    $"{check.Title}: {check.Detail}");
 
-            // Проверка готовности — последний шаг приёмки, её итог и есть
+                await RecordCheckAsync(check.Id, check.Title, check.Outcome, check.Detail).ConfigureAwait(true);
+            }
+
+            var armNote = readiness.Ready
+                ? " Борт готов быть взведённым."
+                : " Взвестись на стенде борт не даст — это условия стенда, на годность не влияет.";
+
+            ReadyBar.Severity = verdict.Passed ? InfoBarSeverity.Success : InfoBarSeverity.Error;
+            ReadyBar.Message = verdict.Passed
+                ? "ГОДЕН: эталон, компас и датчики в норме." + armNote
+                : "НЕ ГОДЕН: " + verdict.Reason;
+
+            // Проверка готовности — последний шаг приёмки, её критерии и есть
             // вердикт прогона.
-            await CloseRunAsync(readiness.Ready, readiness.Detail).ConfigureAwait(true);
+            await CloseRunAsync(
+                verdict.Passed,
+                verdict.Passed ? "Все критерии ОТК пройдены." + armNote : verdict.Reason ?? "Критерии не пройдены.")
+                .ConfigureAwait(true);
         }
         catch (Exception ex)
         {

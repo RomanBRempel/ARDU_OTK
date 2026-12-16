@@ -93,6 +93,13 @@ public sealed class ScriptDifferenceRow : INotifyPropertyChanged
     private string _outcomeText = string.Empty;
     private Visibility _outcomeVisibility = Visibility.Collapsed;
     private bool _canApply = true;
+    private bool _applied;
+
+    /// <summary>
+    /// Скрипт совпадает с эталоном: совпал при сверке или исправлен действием,
+    /// подтверждённым обратным чтением.
+    /// </summary>
+    public bool IsResolved => Source is null || Source.Outcome == ScriptComparison.Match || _applied;
 
     /// <summary>
     /// Совпавший скрипт: путь, имя и размер.
@@ -228,6 +235,8 @@ public sealed class ScriptDifferenceRow : INotifyPropertyChanged
     /// </remarks>
     public void ApplyOutcome(string? failure)
     {
+        _applied |= failure is null;
+
         OutcomeText = failure is null
             ? "Выполнено и подтверждено обратным чтением. Исполняться начнёт после перезагрузки борта."
             : "Не выполнено: " + failure;
@@ -409,6 +418,15 @@ public sealed class ParameterDifferenceRow : INotifyPropertyChanged
     /// </summary>
     public IReadOnlyList<ParameterDifference> Sources { get; } = Array.Empty<ParameterDifference>();
 
+    private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Строка совпадает с эталоном: расхождений не было, либо каждое исправлено
+    /// записью, подтверждённой обратным чтением. Отклонённая запись строку не
+    /// исправляет, хоть и гасит её кнопку.
+    /// </summary>
+    public bool IsResolved => Sources.All(s => _verified.Contains(s.Name));
+
     /// <summary>Строка о совпавшем параметре — значок согласия.</summary>
     public Visibility MatchVisibility { get; }
 
@@ -586,6 +604,11 @@ public sealed class ParameterDifferenceRow : INotifyPropertyChanged
     public void ApplyOutcome(ParamWriteRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
+
+        if (record.Outcome == WriteOutcome.Verified)
+        {
+            _verified.Add(record.Name);
+        }
 
         OutcomeText = record.Outcome switch
         {
