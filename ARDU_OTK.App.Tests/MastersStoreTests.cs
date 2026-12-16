@@ -74,7 +74,7 @@ public sealed class MastersStoreTests : IAsyncLifetime
         _store.Dispose();
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 
-        // Форма v8: без столбцов мастера и без справочника.
+        // Форма v8: без столбцов мастера, без справочника (v9) и без UID в прогоне (v10).
         await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
         {
             await connection.OpenAsync();
@@ -83,6 +83,7 @@ public sealed class MastersStoreTests : IAsyncLifetime
                 ALTER TABLE Precheck DROP COLUMN MasterId;
                 ALTER TABLE Precheck DROP COLUMN MasterName;
                 DROP TABLE Master;
+                ALTER TABLE Run DROP COLUMN BoardUid;
                 PRAGMA user_version = 8;
                 """;
             await command.ExecuteNonQueryAsync();

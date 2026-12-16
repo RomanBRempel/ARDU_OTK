@@ -215,12 +215,12 @@ public sealed class PrecheckTests : IDisposable
         _stores.Remove(store);
         SqliteConnection.ClearAllPools();
 
-        // Приводим базу к виду версии 7: таблицы отметок ещё нет.
+        // Приводим базу к виду версии 7: таблицы отметок ещё нет, UID в прогоне (v10) тоже.
         await using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE Precheck; PRAGMA user_version = 7;";
+            command.CommandText = "DROP TABLE Precheck; ALTER TABLE Run DROP COLUMN BoardUid; PRAGMA user_version = 7;";
             await command.ExecuteNonQueryAsync();
         }
 
