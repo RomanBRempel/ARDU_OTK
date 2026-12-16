@@ -115,7 +115,7 @@ public sealed partial class TesterPage : Page
             var version = await _services.Tester.CheckFirmwareReleaseAsync();
             if (version is not null)
             {
-                ShowInfo(InfoBarSeverity.Informational, $"Скачана прошивка тестера {version} (отдельный выпуск, подпись проверена).");
+                ShowInfo(InfoBarSeverity.Informational, $"Скачана прошивка тестера {version} (подпись проверена).");
             }
         }
         catch (TesterException ex)
@@ -124,7 +124,7 @@ public sealed partial class TesterPage : Page
         }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or System.IO.IOException)
         {
-            // Нет сети или GitHub недоступен — прошивка из установки остаётся.
+            // Нет сети или GitHub недоступен — остаётся скачанная ранее прошивка, если есть.
         }
 
         UpdateSelection();
@@ -300,16 +300,16 @@ public sealed partial class TesterPage : Page
         var idle = _work is null && reachable > 0;
         ApplyButton.IsEnabled = idle;
         CollectButton.IsEnabled = idle;
-        var bundled = _services.Tester.FindFirmware();
-        FirmwareButton.IsEnabled = idle && bundled is not null;
-        FirmwareText.Text = bundled is null
-            ? "У станции нет прошивки тестера: ни в установке, ни скачанной."
+        var firmware = _services.Tester.FindFirmware();
+        FirmwareButton.IsEnabled = idle && firmware is not null;
+        FirmwareText.Text = firmware is null
+            ? "У станции нет прошивки тестера: она скачивается из выпуска на GitHub при открытии экрана, нужен интернет."
             : selected.Count == 0
-                ? $"Прошивка для тестеров: {bundled.Version} ({bundled.Origin})."
+                ? $"Прошивка для тестеров: {firmware.Version}."
                 : string.Create(
                     CultureInfo.CurrentCulture,
-                    $"Прошивка для тестеров: {bundled.Version} ({bundled.Origin}). Устарела у выбранных: {selected.Count(r => r.Firmware.Length > 0 && r.Firmware != bundled.Version)}.")
-                  + (bundled.CanFlashFromScratch ? " Тестер на кабеле без прошивки ARDU_OTK прошивается через загрузчик ESP32." : string.Empty);
+                    $"Прошивка для тестеров: {firmware.Version}. Устарела у выбранных: {selected.Count(r => r.Firmware.Length > 0 && r.Firmware != firmware.Version)}.")
+                  + (firmware.CanFlashFromScratch ? " Тестер на кабеле без прошивки ARDU_OTK прошивается через загрузчик ESP32." : string.Empty);
     }
 
     private async Task RefreshPortsAsync()

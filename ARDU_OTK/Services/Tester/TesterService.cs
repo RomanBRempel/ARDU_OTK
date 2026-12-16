@@ -15,27 +15,17 @@ using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Tester;
 
-/// <summary>Прошивка тестера, приехавшая вместе с этой сборкой ARDU_OTK.</summary>
-/// <param name="Version">Версия прошивки (равна версии выпуска ARDU_OTK).</param>
+/// <summary>Прошивка тестера из проверенного выпуска <c>tester-v*</c> (<see cref="TesterFirmwareFeed"/>).</summary>
+/// <param name="Version">Версия прошивки — версия её выпуска, своя, не версия ARDU_OTK.</param>
 /// <param name="Path">Файл образа приложения ESP32-S3.</param>
-/// <param name="Flash">
-/// Полный образ для записи через встроенный загрузчик: адрес → файл. Пусто —
-/// в установке только образ приложения, прошить можно лишь уже прошитый тестер.
-/// </param>
+/// <param name="Flash">Полный образ для записи через встроенный загрузчик: адрес → файл.</param>
 /// <param name="Esptool">esptool.exe из установки; <c>null</c> — его нет.</param>
-/// <param name="FromRelease">
-/// Из отдельного выпуска прошивки (<see cref="TesterFirmwareFeed"/>), а не из установки.
-/// </param>
-public sealed record BundledTesterFirmware(
+public sealed record TesterFirmware(
     string Version,
     string Path,
     IReadOnlyList<(uint Offset, string Path)> Flash,
-    string? Esptool,
-    bool FromRelease = false)
+    string? Esptool)
 {
-    /// <summary>Откуда прошивка — для оператора.</summary>
-    public string Origin => FromRelease ? "отдельный выпуск прошивки" : "из установки ARDU_OTK";
-
     /// <summary>Можно прошить тестер с нуля, без его участия.</summary>
     public bool CanFlashFromScratch => Esptool is not null && Flash.Count > 0;
 }
@@ -103,8 +93,8 @@ public sealed record TesterCollectReport(int Accepted, int Duplicates, int Rejec
 /// </remarks>
 public sealed class TesterService
 {
-    /// <summary>Каталог прошивки тестера внутри установки ARDU_OTK.</summary>
-    public const string FirmwareFolder = "Tester";
+    /// <summary>Каталог esptool внутри установки ARDU_OTK.</summary>
+    public const string EsptoolFolder = "Tester";
 
     public const string FirmwareImage = "esp32-tester.bin";
 
@@ -114,8 +104,8 @@ public sealed class TesterService
     private readonly string? _dataRoot;
 
     /// <param name="dataRoot">
-    /// Каталог данных станции: туда скачиваются отдельные выпуски прошивки.
-    /// <c>null</c> — только прошивка из установки.
+    /// Каталог данных станции: туда скачиваются выпуски прошивки тестера.
+    /// <c>null</c> — прошивки у станции нет.
     /// </param>
     public TesterService(SqliteCalibrationStore store, string? dataRoot = null)
     {
@@ -123,8 +113,11 @@ public sealed class TesterService
         _dataRoot = dataRoot;
     }
 
-    /// <summary>Прошивка, которую станция ставит тестерам: новейшая из установки и скачанных.</summary>
-    public BundledTesterFirmware? FindFirmware() => TesterFirmwareFeed.FindBest(_dataRoot);
+    /// <summary>Прошивка, которую станция ставит тестерам: новейшая из скачанных и проверенных.</summary>
+    public TesterFirmware? FindFirmware() =>
+        _dataRoot is null
+            ? null
+            : TesterFirmwareFeed.FindDownloaded(Path.Combine(_dataRoot, TesterFirmwareFeed.DownloadsFolder), FindEsptool());
 
     /// <summary>
     /// Ищет на GitHub отдельный выпуск прошивки новее той, что есть у станции,
@@ -151,58 +144,18 @@ public sealed class TesterService
     public event EventHandler<string>? LogLine;
 
     /// <summary>
-    /// Прошивка тестера из этой установки; <c>null</c> — сборка без неё (локальная, разработческая).
+    /// esptool из этой установки — для прошивки тестера с нуля; <c>null</c> —
+    /// сборка без него (локальная, разработческая).
     /// </summary>
-    public static BundledTesterFirmware? FindBundledFirmware(string? baseDirectory = null)
+    public static string? FindEsptool(string? baseDirectory = null)
     {
-        var folder = Path.Combine(baseDirectory ?? AppContext.BaseDirectory, FirmwareFolder);
-        var image = Path.Combine(folder, FirmwareImage);
-        var manifest = Path.Combine(folder, FirmwareManifest);
-        if (!File.Exists(image) || !File.Exists(manifest))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
-            var version = doc.RootElement.GetProperty("version").GetString();
-            if (string.IsNullOrWhiteSpace(version))
-            {
-                return null;
-            }
-
-            var flash = new List<(uint, string)>();
-            if (doc.RootElement.TryGetProperty("flash", out var parts) && parts.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var part in parts.EnumerateObject())
-                {
-                    var file = Path.Combine(folder, Path.GetFileName(part.Value.GetString() ?? string.Empty));
-                    if (!part.Name.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-                        || !uint.TryParse(part.Name.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var offset)
-                        || !File.Exists(file))
-                    {
-                        // Неполный образ записывать нельзя: плата осталась бы без загрузчика.
-                        flash.Clear();
-                        break;
-                    }
-
-                    flash.Add((offset, file));
-                }
-            }
-
-            var esptool = Path.Combine(folder, "esptool", "esptool.exe");
-            return new BundledTesterFirmware(version.Trim(), image, flash, File.Exists(esptool) ? esptool : null);
-        }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or IOException or InvalidOperationException)
-        {
-            return null;
-        }
+        var esptool = Path.Combine(baseDirectory ?? AppContext.BaseDirectory, EsptoolFolder, "esptool", "esptool.exe");
+        return File.Exists(esptool) ? esptool : null;
     }
 
-    /// <summary>Прошивка тестера отстаёт от прошивки этой установки (или новее её).</summary>
-    public static bool NeedsUpdate(TesterInfo info, BundledTesterFirmware? bundled) =>
-        bundled is not null && !string.Equals(info.Firmware, bundled.Version, StringComparison.Ordinal);
+    /// <summary>Прошивка тестера отличается от той, что станция ему ставит.</summary>
+    public static bool NeedsUpdate(TesterInfo info, TesterFirmware? firmware) =>
+        firmware is not null && !string.Equals(info.Firmware, firmware.Version, StringComparison.Ordinal);
 
     /// <summary>Что тестер сообщает о себе.</summary>
     public Task<TesterInfo> InspectAsync(TesterTarget target, CancellationToken ct = default) =>
@@ -319,7 +272,7 @@ public sealed class TesterService
     }
 
     /// <summary>
-    /// Ставит на тестер прошивку из этой установки и дожидается его с новой версией.
+    /// Ставит на тестер прошивку станции и дожидается его с новой версией.
     /// </summary>
     /// <remarks>
     /// Прошитый тестер обновляется сам по протоколу: образ пишется в свободный
@@ -333,8 +286,8 @@ public sealed class TesterService
         IProgress<string>? progress,
         CancellationToken ct = default)
     {
-        var bundled = FindFirmware()
-            ?? throw new TesterException("У станции нет прошивки тестера: ни в установке, ни скачанной.");
+        var firmware = FindFirmware()
+            ?? throw new TesterException("У станции нет прошивки тестера: она скачивается из выпуска на GitHub при открытии экрана, нужен интернет.");
 
         TesterInfo? current = null;
         try
@@ -342,14 +295,14 @@ public sealed class TesterService
             progress?.Report("опрос тестера…");
             current = await WithClientAsync(target, (client, c) => client.HelloAsync(c, attempts: 2), ct).ConfigureAwait(false);
         }
-        catch (TesterException) when (bundled.CanFlashFromScratch && !target.IsNetwork)
+        catch (TesterException) when (firmware.CanFlashFromScratch && !target.IsNetwork)
         {
             // Молчит — прошивка не наша. Пишется целиком ниже.
         }
 
         if (current is not null)
         {
-            var image = await File.ReadAllBytesAsync(bundled.Path, ct).ConfigureAwait(false);
+            var image = await File.ReadAllBytesAsync(firmware.Path, ct).ConfigureAwait(false);
             await WithClientAsync(
                 target,
                 async (client, c) =>
@@ -361,7 +314,7 @@ public sealed class TesterService
         }
         else
         {
-            await FlashFromScratchAsync(target.PortName!, bundled, progress, ct).ConfigureAwait(false);
+            await FlashFromScratchAsync(target.PortName!, firmware, progress, ct).ConfigureAwait(false);
         }
 
         // Тестер перезагружается в новую прошивку: ждём его там же. По сети
@@ -374,10 +327,10 @@ public sealed class TesterService
             try
             {
                 var info = await InspectAsync(target, ct).ConfigureAwait(false);
-                if (!string.Equals(info.Firmware, bundled.Version, StringComparison.Ordinal))
+                if (!string.Equals(info.Firmware, firmware.Version, StringComparison.Ordinal))
                 {
                     throw new TesterException(
-                        $"Тестер вернулся с прошивкой {info.Firmware}, ожидалась {bundled.Version}.");
+                        $"Тестер вернулся с прошивкой {info.Firmware}, ожидалась {firmware.Version}.");
                 }
 
                 return info;
@@ -392,7 +345,7 @@ public sealed class TesterService
     /// <summary>Полная запись через встроенный загрузчик ESP32 (esptool).</summary>
     private async Task FlashFromScratchAsync(
         string portName,
-        BundledTesterFirmware bundled,
+        TesterFirmware firmware,
         IProgress<string>? progress,
         CancellationToken ct)
     {
@@ -401,7 +354,7 @@ public sealed class TesterService
         foreach (var baud in new[] { 460800, 115200 })
         {
             progress?.Report("прошивка через загрузчик ESP32…");
-            var (exitCode, tail) = await RunEsptoolAsync(bundled, portName, baud, progress, ct).ConfigureAwait(false);
+            var (exitCode, tail) = await RunEsptoolAsync(firmware, portName, baud, progress, ct).ConfigureAwait(false);
             if (exitCode == 0)
             {
                 return;
@@ -419,13 +372,13 @@ public sealed class TesterService
     }
 
     private async Task<(int ExitCode, string Tail)> RunEsptoolAsync(
-        BundledTesterFirmware bundled,
+        TesterFirmware firmware,
         string portName,
         int baud,
         IProgress<string>? progress,
         CancellationToken ct)
     {
-        var start = new ProcessStartInfo(bundled.Esptool!)
+        var start = new ProcessStartInfo(firmware.Esptool!)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -436,7 +389,7 @@ public sealed class TesterService
         };
 
         // Аргументы списком: путь установки может содержать пробелы и кириллицу.
-        foreach (var arg in EsptoolArguments(bundled, portName, baud))
+        foreach (var arg in EsptoolArguments(firmware, portName, baud))
         {
             start.ArgumentList.Add(arg);
         }
@@ -491,9 +444,9 @@ public sealed class TesterService
     }
 
     /// <summary>Аргументы esptool для полной записи тестера.</summary>
-    public static IReadOnlyList<string> EsptoolArguments(BundledTesterFirmware bundled, string portName, int baud)
+    public static IReadOnlyList<string> EsptoolArguments(TesterFirmware firmware, string portName, int baud)
     {
-        ArgumentNullException.ThrowIfNull(bundled);
+        ArgumentNullException.ThrowIfNull(firmware);
 
         var args = new List<string>
         {
@@ -507,7 +460,7 @@ public sealed class TesterService
             "-z",
         };
 
-        foreach (var (offset, path) in bundled.Flash.OrderBy(static p => p.Offset))
+        foreach (var (offset, path) in firmware.Flash.OrderBy(static p => p.Offset))
         {
             args.Add("0x" + offset.ToString("x", CultureInfo.InvariantCulture));
             args.Add(path);

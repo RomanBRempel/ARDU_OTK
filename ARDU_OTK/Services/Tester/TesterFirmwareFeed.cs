@@ -6,14 +6,15 @@ using System.Text.Json;
 namespace ARDU_OTK.Services.Tester;
 
 /// <summary>
-/// Отдельные выпуски прошивки тестера на GitHub (теги <c>tester-v*</c>):
-/// поиск, загрузка, проверка подписи и выбор лучшей прошивки для тестеров.
+/// Выпуски прошивки тестера на GitHub (теги <c>tester-v*</c>): поиск,
+/// загрузка, проверка подписи и выбор лучшей прошивки для тестеров.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Прошивка вшита и в выпуск приложения, но тот выходит после полной сборки.
-/// Отдельный выпуск — только прошивка: исправление в ней доходит до тестеров
-/// без пересборки и переустановки ARDU_OTK.
+/// Это единственный источник прошивки тестера: в выпуск приложения она не
+/// вшивается. Прошивка и приложение выходят независимо и нумеруются
+/// раздельно, исправление прошивки доходит до тестеров без пересборки и
+/// переустановки ARDU_OTK, а выпуск приложения не трогает тестеры.
 /// </para>
 /// <para>
 /// 🔴 Прошивка из сети ставится только с верной подписью описания
@@ -42,33 +43,16 @@ public static class TesterFirmwareFeed
 
     private const long MaxFileBytes = 4 * 1024 * 1024;
 
-    /// <summary>
-    /// Лучшая прошивка для тестеров: самая новая из вшитой в установку и
-    /// проверенных скачанных. <c>null</c> — нет ни той, ни другой.
-    /// </summary>
-    /// <param name="dataRoot">Каталог данных станции; <c>null</c> — только вшитая.</param>
-    public static BundledTesterFirmware? FindBest(string? dataRoot, string? installDirectory = null)
-    {
-        var bundled = TesterService.FindBundledFirmware(installDirectory);
-        var downloaded = dataRoot is null ? null : FindDownloaded(Path.Combine(dataRoot, DownloadsFolder), bundled?.Esptool);
-        if (downloaded is null)
-        {
-            return bundled;
-        }
-
-        return bundled is null || Compare(downloaded.Version, bundled.Version) > 0 ? downloaded : bundled;
-    }
-
     /// <summary>Самая новая проверенная прошивка среди скачанных.</summary>
-    /// <param name="esptool">esptool.exe из установки: в отдельный выпуск он не входит.</param>
-    public static BundledTesterFirmware? FindDownloaded(string root, string? esptool, string publicKey = PublicKey)
+    /// <param name="esptool">esptool.exe из установки: в выпуск прошивки он не входит.</param>
+    public static TesterFirmware? FindDownloaded(string root, string? esptool, string publicKey = PublicKey)
     {
         if (!Directory.Exists(root))
         {
             return null;
         }
 
-        BundledTesterFirmware? best = null;
+        TesterFirmware? best = null;
         foreach (var folder in Directory.EnumerateDirectories(root))
         {
             var firmware = LoadVerified(folder, esptool, publicKey);
@@ -85,7 +69,7 @@ public static class TesterFirmwareFeed
     /// Прошивка из каталога выпуска, если подпись описания верна, протокол
     /// понятен станции и хеши всех файлов совпали; иначе <c>null</c>.
     /// </summary>
-    public static BundledTesterFirmware? LoadVerified(string folder, string? esptool, string publicKey = PublicKey)
+    public static TesterFirmware? LoadVerified(string folder, string? esptool, string publicKey = PublicKey)
     {
         try
         {
@@ -125,7 +109,7 @@ public static class TesterFirmwareFeed
                 }
             }
 
-            return image is null ? null : new BundledTesterFirmware(manifest.Version, image, flash, esptool, FromRelease: true);
+            return image is null ? null : new TesterFirmware(manifest.Version, image, flash, esptool);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException or FormatException)
         {
