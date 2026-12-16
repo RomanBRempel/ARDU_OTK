@@ -15,6 +15,11 @@
 // Запрос: "<json>*<hmac>", hmac = HMAC-SHA256(ключ, число + "\n" + json) в hex.
 // Номер запроса (seq) в соединении только растёт, поэтому перехваченный
 // запрос нельзя повторить ни в этом соединении, ни в следующем.
+//
+// Новое соединение сначала ждёт в стороне (одно, kAuthTimeoutMs): действующее
+// уступает ему место только после первой верно подписанной строки. Иначе любой
+// в цеховой сети одним TCP-подключением обрывал бы сеанс станции — и обновление
+// прошивки посреди записи.
 class OtkRemote {
 public:
     static constexpr uint16_t kPort = 47822;
@@ -25,23 +30,31 @@ public:
     void update(bool connected);
 
 private:
+    static constexpr size_t kLineMax = 4096;
+
+    struct Session {
+        WiFiClient client;
+        bool open = false;
+        char nonce[33] = "";
+        int64_t last_seq = -1;
+        uint32_t last_rx_ms = 0;
+        char line[kLineMax];
+        size_t line_len = 0;
+        bool overflow = false;
+    };
+
     void accept();
-    void handleLine();
-    void reply(JsonDocument &resp);
-    void drop();
+    void pump(Session &s);
+    void handleLine(Session &s);
+    void reply(Session &s, JsonDocument &resp);
+    void drop(Session &s);
 
     OtkStore *store_ = nullptr;
     OtkProtocol *protocol_ = nullptr;
     WiFiServer server_{kPort};
-    WiFiClient client_;
     bool listening_ = false;
 
-    char nonce_[33] = "";
-    int64_t last_seq_ = -1;
-    uint32_t last_rx_ms_ = 0;
-
-    static constexpr size_t kLineMax = 4096;
-    char line_[kLineMax];
-    size_t line_len_ = 0;
-    bool overflow_ = false;
+    Session sessions_[2];
+    Session *active_ = &sessions_[0];   // подписанный сеанс станции
+    Session *pending_ = &sessions_[1];  // новое соединение до первой подписанной строки
 };

@@ -22,6 +22,11 @@ public:
     /// Идёт обновление прошивки: предпроверку не запускать.
     bool updating() const { return fw_active_; }
 
+    /// Канал станции оборвался (remote — сетевой). Обновление, начатое по нему,
+    /// прерывается: продолжить его некому, а пока оно числится идущим,
+    /// предпроверка стоит.
+    void channelDropped(bool remote);
+
 private:
     void handleLine(const char *line, size_t len);
     void send(JsonDocument &resp);
@@ -31,6 +36,8 @@ private:
     bool cmdFwBegin(JsonDocument &req, JsonDocument &resp);
     bool cmdFwData(JsonDocument &req, JsonDocument &resp);
     bool cmdFwEnd(JsonDocument &resp);
+    void abortUpdate(const char *reason);
+    void checkUpdateTimeout();
 
     OtkStore *store_ = nullptr;
     Precheck *precheck_ = nullptr;
@@ -43,5 +50,7 @@ private:
     bool fw_active_ = false;
     uint32_t fw_size_ = 0;
     uint32_t fw_written_ = 0;
+    bool fw_remote_ = false;      // обновление идёт по сети, а не по USB
+    uint32_t fw_last_ms_ = 0;     // последний fw_begin/fw_data
     uint32_t restart_at_ms_ = 0;
 };

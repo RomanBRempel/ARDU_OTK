@@ -12,6 +12,12 @@
 namespace {
 constexpr const char *kPrefix = "@OTK ";
 constexpr size_t kPrefixLen = 5;
+
+// Столько без fw_data — и обновление брошено: кабель выдернут или станция
+// закрыта посреди записи. Иначе fw_active_ остаётся навсегда и предпроверка
+// не запускается до перезагрузки тестера. Станция шлёт куски подряд, пауза
+// между ними — доли секунды.
+constexpr uint32_t kFwIdleTimeoutMs = 30000;
 } // namespace
 
 void OtkProtocol::begin(OtkStore &store, Precheck &precheck) {
@@ -43,6 +49,8 @@ void OtkProtocol::update() {
             line_overflow_ = true;
         }
     }
+
+    checkUpdateTimeout();
 
     // Перезапуск после обновления — когда ответ уже ушёл в порт.
     if (restart_at_ms_ != 0 && static_cast<int32_t>(millis() - restart_at_ms_) >= 0) {
@@ -225,8 +233,12 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
         store_->remove(id);
         resp["queue"] = static_cast<uint32_t>(store_->queueSize());
     } else if (cmd == "fw_begin") {
-        cmdFwBegin(req, resp);
+        if (cmdFwBegin(req, resp)) {
+            fw_remote_ = remote;
+            fw_last_ms_ = millis();
+        }
     } else if (cmd == "fw_data") {
+        fw_last_ms_ = millis();
         cmdFwData(req, resp);
     } else if (cmd == "fw_end") {
         cmdFwEnd(resp);
@@ -346,6 +358,30 @@ bool OtkProtocol::cmdFwData(JsonDocument &req, JsonDocument &resp) {
     fw_written_ += len;
     resp["written"] = fw_written_;
     return true;
+}
+
+void OtkProtocol::abortUpdate(const char *reason) {
+    if (!fw_active_) {
+        return;
+    }
+    Update.abort();
+    fw_active_ = false;
+    Serial.printf("[OTA] aborted: %s (%lu/%lu bytes)\n", reason, static_cast<unsigned long>(fw_written_),
+                  static_cast<unsigned long>(fw_size_));
+}
+
+void OtkProtocol::checkUpdateTimeout() {
+    otk::Guard guard;
+    if (fw_active_ && otk::since(millis(), fw_last_ms_) >= kFwIdleTimeoutMs) {
+        abortUpdate("no fw_data for 30 s");
+    }
+}
+
+void OtkProtocol::channelDropped(bool remote) {
+    otk::Guard guard;
+    if (fw_active_ && fw_remote_ == remote) {
+        abortUpdate("station channel dropped");
+    }
 }
 
 bool OtkProtocol::cmdFwEnd(JsonDocument &resp) {
