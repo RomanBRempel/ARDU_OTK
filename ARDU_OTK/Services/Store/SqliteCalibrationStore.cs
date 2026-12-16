@@ -58,9 +58,10 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// (<see cref="ReferenceScript"/>) — их пути и содержимое. v7 подключила
     /// стенд к сети ОТК: ключ эталона в сети (<c>Reference.NetworkId</c>) и
     /// пользователи сети (<c>NetworkUser</c>). v8 добавила отметки предпроверки
-    /// бортов по UID платы (<c>Precheck</c>).
+    /// бортов по UID платы (<c>Precheck</c>). v10 добавила UID платы в прогон
+    /// (<c>Run.BoardUid</c>) — связь «UID → номер борта» для выгрузки в ERP.
     /// </remarks>
-    public const int SchemaVersion = 9;
+    public const int SchemaVersion = 10;
 
     // Формат меток времени: UTC, фиксированная ширина. Такой текст сравнивается
     // и сортируется лексикографически ровно как хронологически — на этом держатся
@@ -72,7 +73,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string VerdictAborted = "aborted";
 
     /// <summary>Литерал версии схемы. Обязан совпадать с <see cref="SchemaVersion"/>: PRAGMA не принимает параметр.</summary>
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 9;";
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 10;";
 
     /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
@@ -208,7 +209,11 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             -- снимком по той же причине, что и UnitIdAtRun: эталон могли
             -- переименовать, а протокол обязан читаться так, как его подписывали.
             ReferenceId        INTEGER REFERENCES Reference(Id) ON DELETE RESTRICT,
-            ReferenceNameAtRun TEXT
+            ReferenceNameAtRun TEXT,
+
+            -- UID платы (AUTOPILOT_VERSION), если борт прислал его до начала прогона.
+            -- NULL — не прислал либо прогон сделан до v10.
+            BoardUid           TEXT
         );
 
         -- Аудит записи параметров. ON DELETE RESTRICT намеренно: это единственное
@@ -499,10 +504,10 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
                     """
                     INSERT INTO Run (
                         UnitRowId, UnitIdAtRun, UnitIdRawAtRun, Operator, PortName, JigAzimuthDeg,
-                        ReferencePath, ReferenceHash, ReferenceFormat, AppVersion, StartedUtc)
+                        ReferencePath, ReferenceHash, ReferenceFormat, AppVersion, StartedUtc, BoardUid)
                     VALUES (
                         $unitRowId, $unit, $rawUnit, $operator, $port, $azimuth,
-                        $refPath, $refHash, $refFormat, $appVersion, $started);
+                        $refPath, $refHash, $refFormat, $appVersion, $started, $boardUid);
                     """,
                     ct,
                     ("$unitRowId", unitRowId),
@@ -515,7 +520,10 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
                     ("$refHash", referenceHash ?? string.Empty),
                     ("$refFormat", DetectReferenceFormat(request.ReferenceFilePath)),
                     ("$appVersion", string.IsNullOrWhiteSpace(appVersion) ? _appVersion : appVersion.Trim()),
-                    ("$started", nowUtc)).ConfigureAwait(false);
+                    ("$started", nowUtc),
+                    ("$boardUid", string.IsNullOrWhiteSpace(request.BoardUid)
+                        ? null
+                        : request.BoardUid.Trim().ToUpperInvariant())).ConfigureAwait(false);
 
                 var runId = Convert.ToInt64(
                     await ScalarAsync(connection, transaction, "SELECT last_insert_rowid();", ct).ConfigureAwait(false),
@@ -1748,6 +1756,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             6 => MigrateV6ToV7Sql,
             7 => MigrateV7ToV8Sql,
             8 => MigrateV8ToV9Sql,
+            9 => MigrateV9ToV10Sql,
             _ => throw new CalibrationStoreException(
                 $"Миграция схемы с версии {fromVersion} не реализована в этой сборке. " +
                 "Хранилище оставлено на последней исправной версии."),

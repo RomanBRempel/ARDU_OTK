@@ -1,0 +1,131 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using ARDU_OTK.Shared.Erp;
+using ARDU_OTK.Shared.Precheck;
+
+namespace ARDU_OTK.Tests;
+
+/// <summary>Выгрузка в Strigon ERP: клиент и импорт слесарей.</summary>
+public sealed class ErpTests
+{
+    private sealed class FakeHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public HttpRequestMessage? Last { get; private set; }
+        public string? LastBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Last = request;
+            LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
+            return respond(request, LastBody);
+        }
+    }
+
+    private static HttpResponseMessage Json(HttpStatusCode code, string body) =>
+        new(code) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    private static ErpRun Run(long id) => new(
+        id, "UAV-7", "pass", "ivanov",
+        new DateTimeOffset(2026, 12, 15, 10, 0, 0, TimeSpan.Zero),
+        new DateTimeOffset(2026, 12, 15, 10, 4, 0, TimeSpan.Zero),
+        "0034ABCD", null, null, "Гриф-2", "abc", "ArduCopter V4.6.2", "0.22.0", 6, 0, []);
+
+    [Theory]
+    [InlineData("https://os.strigon.tech", "https://os.strigon.tech/")]
+    [InlineData(" https://erp.example/base ", "https://erp.example/base/")]
+    [InlineData("http://localhost:8000", "http://localhost:8000/")]
+    public void Base_url_is_normalized(string input, string expected) =>
+        Assert.Equal(expected, ErpClient.NormalizeBaseUrl(input)!.ToString());
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("os.strigon.tech")]
+    [InlineData("http://os.strigon.tech")]   // токен открытым текстом — нельзя
+    public void Insecure_or_empty_url_is_rejected(string input) => Assert.Null(ErpClient.NormalizeBaseUrl(input));
+
+    [Fact]
+    public async Task Runs_are_posted_with_station_token_and_snake_case()
+    {
+        var handler = new FakeHandler((_, _) => Json(HttpStatusCode.OK, """{"station":"Стенд-1","accepted":1,"duplicates":0}"""));
+        var client = new ErpClient(new HttpClient(handler), "https://erp.example", "tok");
+
+        var result = await client.SendRunsAsync([Run(42)], CancellationToken.None);
+
+        Assert.True(result.Ok);
+        Assert.Equal(1, result.Value!.Accepted);
+        Assert.Equal("https://erp.example/api/otk/ingest/runs", handler.Last!.RequestUri!.ToString());
+        Assert.Equal("Bearer tok", handler.Last.Headers.Authorization!.ToString());
+        using var doc = JsonDocument.Parse(handler.LastBody!);
+        var run = doc.RootElement.GetProperty("runs")[0];
+        Assert.Equal(42, run.GetProperty("station_run_id").GetInt64());
+        Assert.Equal("0034ABCD", run.GetProperty("board_uid").GetString());
+        Assert.Equal(DateTimeOffset.Parse("2026-12-15T10:00:00Z"), run.GetProperty("started_at").GetDateTimeOffset());
+    }
+
+    [Fact]
+    public async Task Refusals_and_network_errors_are_results_not_exceptions()
+    {
+        var unauthorized = new ErpClient(new HttpClient(new FakeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.Unauthorized))), "https://e.x", "t");
+        var r1 = await unauthorized.SendRunsAsync([Run(1)], CancellationToken.None);
+        Assert.False(r1.Ok);
+        Assert.True(r1.Unauthorized);
+
+        var badRequest = new ErpClient(new HttpClient(new FakeHandler((_, _) => Json(HttpStatusCode.BadRequest, """{"detail":"прогон 1: пустой номер борта"}"""))), "https://e.x", "t");
+        var r2 = await badRequest.SendRunsAsync([Run(1)], CancellationToken.None);
+        Assert.Contains("пустой номер борта", r2.Error);
+
+        var offline = new ErpClient(new HttpClient(new FakeHandler((_, _) => throw new HttpRequestException("нет сети"))), "https://e.x", "t");
+        var r3 = await offline.SendRunsAsync([Run(1)], CancellationToken.None);
+        Assert.StartsWith("Нет связи с ERP", r3.Error);
+    }
+
+    [Fact]
+    public async Task Fitters_are_read()
+    {
+        var id = Guid.NewGuid();
+        var handler = new FakeHandler((_, _) => Json(HttpStatusCode.OK,
+            $$"""[{"user_id":12,"master_id":"{{id}}","name":"Петров П.П.","is_active":true}]"""));
+        var client = new ErpClient(new HttpClient(handler), "https://e.x", "t");
+
+        var result = await client.GetFittersAsync(CancellationToken.None);
+
+        Assert.Equal(HttpMethod.Get, handler.Last!.Method);
+        Assert.Equal(new ErpFitter(12, id, "Петров П.П.", true), Assert.Single(result.Value!));
+    }
+
+    private static MasterRecord Master(Guid id, string code, string name, bool active = true) =>
+        new(id, code, name, active, DateTimeOffset.UtcNow, "node", string.Empty);
+
+    [Fact]
+    public void Master_plan_adds_new_updates_changed_and_never_touches_local()
+    {
+        var newbie = Guid.NewGuid();
+        var renamed = Guid.NewGuid();
+        var same = Guid.NewGuid();
+        var retired = Guid.NewGuid();
+        var unknownRetired = Guid.NewGuid();
+        var local = Guid.NewGuid();
+
+        var plan = ErpMasterPlan.Plan(
+            [
+                new ErpFitter(1, newbie, "  Новиков   Н. ", true),
+                new ErpFitter(2, renamed, "Петрова", true),
+                new ErpFitter(3, same, "Сидоров", true),
+                new ErpFitter(4, retired, "Уволенный", false),
+                new ErpFitter(5, unknownRetired, "Давно уволенный", false),
+            ],
+            [
+                Master(renamed, "2", "Петрова (девичья)"),
+                Master(same, "3", "Сидоров"),
+                Master(retired, "4", "Уволенный"),
+                Master(local, "", "Местный мастер"),
+            ]);
+
+        Assert.Equal(3, plan.Count);
+        Assert.Contains(new ErpMasterChange(newbie, "1", "Новиков Н.", true, IsNew: true), plan);
+        Assert.Contains(new ErpMasterChange(renamed, "2", "Петрова", true, IsNew: false), plan);
+        Assert.Contains(new ErpMasterChange(retired, "4", "Уволенный", false, IsNew: false), plan);
+        Assert.DoesNotContain(plan, c => c.Id == local || c.Id == same || c.Id == unknownRetired);
+    }
+}

@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using ARDU_OTK.Services.Erp;
 using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Fc.Mavlink;
 using ARDU_OTK.Services.Network;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Erp;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services;
@@ -44,8 +46,11 @@ public sealed class AppServices
         Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
         Sync.MastersChanged += (_, _) => MastersChanged?.Invoke(this, EventArgs.Empty);
 
+        Erp = new ErpExportService(Store);
+
         // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.
         PrecheckChanged += (_, _) => Sync.Nudge();
+        PrecheckChanged += (_, _) => Erp.Nudge();
 
         Updates.IsBusy = () =>
         {
@@ -79,6 +84,9 @@ public sealed class AppServices
     /// <summary>Обмен отметками со станциями в локальной сети и приём от тестеров по Wi‑Fi.</summary>
     public Sync.StationSyncService Sync { get; }
 
+    /// <summary>Выгрузка в Strigon ERP (журнал ОТК). Без настройки ничего не делает.</summary>
+    public ErpExportService Erp { get; }
+
     /// <summary>
     /// Идёт процедура либо открыт прогон: стенд нельзя ни обновлять, ни
     /// передавать другому пользователю.
@@ -111,6 +119,7 @@ public sealed class AppServices
 
             // Обмен со станциями — только после миграций: служба сразу читает реестр.
             Sync.Start();
+            Erp.Start();
         },
         ct);
 
@@ -148,6 +157,7 @@ public sealed class AppServices
         finally
         {
             _procedureRunning = false;
+            Erp.Nudge();
         }
     }
 
@@ -328,6 +338,58 @@ public sealed class AppServices
         MastersChanged?.Invoke(this, EventArgs.Empty);
         Sync.Nudge();
         return saved;
+    }
+
+    /// <summary>
+    /// Забирает слесарей из ERP в справочник мастеров: новых заводит, изменённых
+    /// правит (ФИО, табельный номер = номер работника ERP, включён/выключен).
+    /// Местных мастеров не трогает. Только администратор сети — как и ручная правка.
+    /// </summary>
+    /// <returns>Сколько мастеров заведено и сколько изменено.</returns>
+    public async Task<(int Added, int Updated)> ImportErpFittersAsync(CancellationToken ct = default)
+    {
+        if (!Network.CanManageMasters)
+        {
+            throw new UnauthorizedAccessException("Справочник мастеров ведёт администратор сети.");
+        }
+
+        var settings = await Task.Run(() => Store.GetErpSettingsAsync(ct), ct).ConfigureAwait(false);
+        if (ErpClient.NormalizeBaseUrl(settings.Url) is null || settings.Token.Length == 0)
+        {
+            throw new InvalidOperationException("Сначала укажите адрес ERP и токен станции в настройках.");
+        }
+
+        var client = new ErpClient(ErpExportService.Http, settings.Url, settings.Token);
+        var fitters = await client.GetFittersAsync(ct).ConfigureAwait(false);
+        if (!fitters.Ok)
+        {
+            throw new InvalidOperationException(fitters.Error);
+        }
+
+        var existing = await LoadMastersAsync().ConfigureAwait(false);
+        var plan = ErpMasterPlan.Plan(fitters.Value!, existing);
+        if (plan.Count == 0)
+        {
+            return (0, 0);
+        }
+
+        var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
+        var key = PrecheckSignature.DeriveKey(network.NetworkCode);
+        foreach (var change in plan)
+        {
+            await Task.Run(() => Store.SaveMasterAsync(change.Id, change.Code, change.Name, change.IsActive, key, ct), ct)
+                .ConfigureAwait(false);
+        }
+
+        MastersChanged?.Invoke(this, EventArgs.Empty);
+        Sync.Nudge();
+        var added = 0;
+        foreach (var change in plan)
+        {
+            added += change.IsNew ? 1 : 0;
+        }
+
+        return (added, plan.Count - added);
     }
 
     /// <inheritdoc cref="InitializeAsync"/>

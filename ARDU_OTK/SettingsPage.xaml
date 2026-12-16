@@ -243,6 +243,51 @@
                 </StackPanel>
             </Border>
 
+            <!--
+                Выгрузка в Strigon ERP: журнал прогонов и отметок предпроверки.
+                Выключена по умолчанию. На работу станции не влияет: без сети и без
+                ERP всё остаётся в реестре станции и уходит позже.
+            -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="12">
+                    <TextBlock Style="{StaticResource AppSubtitleTextStyle}" Text="Выгрузка в ERP" />
+
+                    <ToggleSwitch
+                        x:Name="ErpToggle"
+                        Header="Отправлять прогоны и отметки предпроверки в ERP"
+                        OffContent="Выключена"
+                        OnContent="Включена" />
+
+                    <TextBox
+                        x:Name="ErpUrlBox"
+                        Header="Адрес ERP"
+                        PlaceholderText="https://os.strigon.tech" />
+
+                    <PasswordBox
+                        x:Name="ErpTokenBox"
+                        Header="Токен станции (выдаёт администратор ERP: «ARDU ОТК → Станции ОТК»)"
+                        PlaceholderText="не задан" />
+
+                    <Button Click="OnErpSaveClick" Content="Сохранить" />
+
+                    <TextBlock
+                        x:Name="ErpStateText"
+                        Style="{StaticResource AppBodyTextStyle}"
+                        TextWrapping="Wrap" />
+
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text="ERP ведёт только журнал и статистику: станцию она не останавливает и ничего в ней не меняет. Нет связи — данные ждут в реестре станции и уходят, когда связь появится. Повторная отправка безопасна."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
             <!--  Обновления  -->
             <Border
                 Padding="20"

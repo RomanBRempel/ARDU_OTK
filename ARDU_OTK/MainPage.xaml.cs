@@ -1741,7 +1741,10 @@ public sealed partial class MainPage : Page
             JigAzimuthDeg: double.IsNaN(HeadingBox.Value) ? 0 : HeadingBox.Value,
             UnitId: UnitIdBox.Text.Trim(),
             Operator: _settings.DefaultOperator,
-            Roles: reference.ToRoleMap());
+            Roles: reference.ToRoleMap())
+        {
+            BoardUid = _services.ConnectedBoardUid,
+        };
 
         try
         {
@@ -1826,6 +1829,7 @@ public sealed partial class MainPage : Page
         try
         {
             await _services.Store.CompleteRunAsync(runId, result).ConfigureAwait(true);
+            _services.Erp.Nudge();
             AppendLog(passed ? MavSeverity.Info : MavSeverity.Warning,
                 $"Прогон {runId} закрыт в реестре: {(passed ? "ГОДЕН" : "не пройден")}. {reason}");
         }

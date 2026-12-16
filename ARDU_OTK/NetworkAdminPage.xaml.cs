@@ -291,6 +291,29 @@ public sealed partial class NetworkAdminPage : Page
         }
     }
 
+    private async void OnImportErpFittersClick(object sender, RoutedEventArgs e)
+    {
+        ImportErpFittersButton.IsEnabled = false;
+        try
+        {
+            var (added, updated) = await AppServices.Instance.ImportErpFittersAsync().ConfigureAwait(true);
+            await ReloadMastersAsync().ConfigureAwait(true);
+            Show(
+                added + updated == 0
+                    ? "Справочник уже совпадает со слесарями ERP."
+                    : $"Из ERP: заведено мастеров — {added}, обновлено — {updated}. Справочник разойдётся по станциям сети.",
+                InfoBarSeverity.Success);
+        }
+        catch (Exception ex) when (ex is CalibrationStoreException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Show("Слесари из ERP не загружены: " + ex.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            ImportErpFittersButton.IsEnabled = true;
+        }
+    }
+
     private void ClearForm()
     {
         UserPasswordBox.Password = string.Empty;
