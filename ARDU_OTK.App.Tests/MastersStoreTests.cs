@@ -102,6 +102,24 @@ public sealed class MastersStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Local_edit_wins_over_edition_from_station_with_clock_ahead()
+    {
+        var first = await _store.SaveMasterAsync(Guid.Empty, "", "Иванов", true, _key);
+        // Соседняя станция с часами на сутки вперёд.
+        var future = (first with { Name = "Из будущего", ChangedUtc = first.ChangedUtc.AddDays(1), ChangedBy = "peer" }).Sign(_key);
+        Assert.Equal(1, await _store.MergeMastersAsync([future], _key));
+
+        var edited = await _store.SaveMasterAsync(first.Id, "7", "Иванов-Петров", false, _key);
+
+        Assert.True(edited.ChangedUtc > future.ChangedUtc);
+        Assert.True(edited.IsNewerThan(future));
+        Assert.True(edited.IsAcceptable(_key));
+        var listed = Assert.Single(await _store.ListMastersAsync());
+        Assert.Equal(edited, listed);
+        Assert.Equal("Иванов-Петров", listed.Name);
+    }
+
+    [Fact]
     public async Task Rejects_empty_name()
     {
         await Assert.ThrowsAsync<CalibrationStoreException>(() => _store.SaveMasterAsync(Guid.Empty, "1", "  ", true, _key));
