@@ -328,7 +328,7 @@ public static class AcceptanceChecks
         var prearmOk = health.IsOk(SysStatusSensor.PrearmCheck);
         var detail = prearmOk
             ? "Претензий к компасу нет (допустимо 0), команда 401 принята, бит PREARM_CHECK выставлен — предполётные проверки проходят целиком."
-            : "Претензий к компасу нет (допустимо 0), но бит PREARM_CHECK снят: предполётные проверки не проходят по причинам, не связанным с компасом — разберитесь с ними до сдачи борта.";
+            : "Претензий к компасу нет (допустимо 0). Бит PREARM_CHECK снят по причинам, не связанным с компасом (на стенде это обычно нет радио или фикса GPS) — на годность компаса это не влияет.";
 
         return new CheckResult(CheckIds.PrearmCompass, title, CheckOutcome.Pass, detail, 0, 0);
     }
