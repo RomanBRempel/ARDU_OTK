@@ -37,7 +37,13 @@ public sealed record StepResult(bool Ok, string Message)
 /// <param name="Ready">Предполётные проверки не назвали ни одной причины отказа.</param>
 /// <param name="Blockers">Что мешает взвестись, строками прошивки без префикса.</param>
 /// <param name="Detail">Сводка для протокола.</param>
-public sealed record ArmReadiness(bool Ready, IReadOnlyList<string> Blockers, string Detail);
+/// <param name="Report">
+/// Отчёт предполётной проверки, по которому сделан вывод; <c>null</c> — борт не
+/// вернулся на связь. Нужен вердикту ОТК: готовность к взведению — это не
+/// годность изделия, и вердикт решается по отчёту, а не по <paramref name="Ready"/>
+/// (см. <see cref="AcceptanceVerdict"/>).
+/// </param>
+public sealed record ArmReadiness(bool Ready, IReadOnlyList<string> Blockers, string Detail, PrearmReport? Report = null);
 
 /// <summary>
 /// Приёмка изделия: последовательность шагов, между которыми решает оператор.
@@ -1125,7 +1131,8 @@ public sealed class AcceptanceSession : IAsyncDisposable
             return new ArmReadiness(
                 false,
                 blockers,
-                "Борт взвестись не даст. Прошивка называет причины: " + string.Join("; ", blockers));
+                "Борт взвестись не даст. Прошивка называет причины: " + string.Join("; ", blockers),
+                report);
         }
 
         // Молчание предполётных проверок — это не доказательство готовности,
@@ -1137,13 +1144,15 @@ public sealed class AcceptanceSession : IAsyncDisposable
                 false,
                 new[] { "прошивка не знает команды предполётных проверок (401)" },
                 "Готовность подтвердить нечем: борт не выполняет запрос предполётных проверок. "
-              + "Отсутствие жалоб при этом доказательством не является.");
+              + "Отсутствие жалоб при этом доказательством не является.",
+                report);
         }
 
         return new ArmReadiness(
             true,
             Array.Empty<string>(),
-            "Предполётные проверки не назвали ни одной причины отказа: борт готов быть взведённым.");
+            "Предполётные проверки не назвали ни одной причины отказа: борт готов быть взведённым.",
+            report);
     }
 
     // --- Шаг 7. Оценщик положения ------------------------------------------
