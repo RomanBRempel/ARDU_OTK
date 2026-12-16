@@ -45,47 +45,11 @@ jobs:
           -p:Version=${{ steps.version.outputs.value }}
           -o publish
 
-      # Прошивка тестера ESP32 собирается в том же выпуске и кладётся в
-      # пакет: станция обновляет ею тестер, и обе стороны протокола всегда
-      # одной версии. Версия прошивки — версия выпуска.
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
-      - name: Установить PlatformIO
-        run: pip install platformio==6.2.0
-
-      - name: Сборка прошивки тестера
-        shell: pwsh
-        working-directory: firmware/esp32-tester
-        env:
-          PLATFORMIO_BUILD_FLAGS: -DTESTER_FW_VERSION=\"${{ steps.version.outputs.value }}\"
-        run: pio run -e esp32s3
-
-      # Полный образ (загрузчик, разделы, выбор OTA-раздела, приложение) и
-      # esptool нужны станции, чтобы прошить тестер с нуля через встроенный
-      # загрузчик ESP32: обновлять себя по протоколу умеет только уже
-      # прошитый тестер. Версия esptool и хэш архива закреплены.
-      - name: Положить прошивку тестера в пакет
-        shell: pwsh
-        run: |
-          $dir = New-Item -ItemType Directory -Force publish/Tester
-          $build = 'firmware/esp32-tester/.pio/build/esp32s3'
-          Copy-Item "$build/firmware.bin" (Join-Path $dir esp32-tester.bin)
-          Copy-Item "$build/bootloader.bin" (Join-Path $dir bootloader.bin)
-          Copy-Item "$build/partitions.bin" (Join-Path $dir partitions.bin)
-          Copy-Item "$env:USERPROFILE/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" (Join-Path $dir boot_app0.bin)
-          @{
-            version = '${{ steps.version.outputs.value }}'
-            chip = 'ESP32-S3'
-            flash = [ordered]@{
-              '0x0' = 'bootloader.bin'
-              '0x8000' = 'partitions.bin'
-              '0xe000' = 'boot_app0.bin'
-              '0x10000' = 'esp32-tester.bin'
-            }
-          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dir esp32-tester.json)
-
+      # Прошивки тестера в выпуске приложения нет: у неё свой выпуск и своя
+      # нумерация (tester-v*, tester-firmware.yml), станция скачивает её сама.
+      # esptool едет здесь: он нужен станции, чтобы прошить тестер с нуля
+      # через встроенный загрузчик ESP32, а в выпуск прошивки не входит.
+      # Версия esptool и хэш архива закреплены.
       - name: Положить esptool в пакет
         shell: pwsh
         run: |

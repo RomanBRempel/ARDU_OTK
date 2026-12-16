@@ -4,7 +4,7 @@ using ARDU_OTK.Services.Tester;
 
 namespace ARDU_OTK.App.Tests;
 
-/// <summary>Отдельный выпуск прошивки тестера: подпись, хеши, протокол, выбор новейшей.</summary>
+/// <summary>Выпуск прошивки тестера: подпись, хеши, протокол, выбор новейшей.</summary>
 public sealed class TesterFirmwareFeedTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "otk-feed-" + Guid.NewGuid().ToString("N"));
@@ -57,11 +57,21 @@ public sealed class TesterFirmwareFeedTests : IDisposable
 
         Assert.NotNull(firmware);
         Assert.Equal("0.20.1", firmware.Version);
-        Assert.True(firmware.FromRelease);
         Assert.Equal(4, firmware.Flash.Count);
         Assert.True(firmware.CanFlashFromScratch);
         Assert.Contains(firmware.Flash, f => f.Offset == 0x10000 && f.Path == firmware.Path);
+
+        var args = TesterService.EsptoolArguments(firmware, "COM17", 460800);
+        Assert.Equal(["--chip", "esp32s3", "--port", "COM17", "--baud", "460800"], args.Take(6));
+        Assert.Contains("write-flash", args);
+        var offsets = args.Where(a => a.StartsWith("0x", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["0x0", "0x8000", "0xe000", "0x10000"], offsets);
+        Assert.EndsWith("esp32-tester.bin", args[^1], StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Without_esptool_release_cannot_flash_from_scratch() =>
+        Assert.False(TesterFirmwareFeed.LoadVerified(Release("0.20.2"), null, _publicKey)!.CanFlashFromScratch);
 
     [Fact]
     public void Release_is_refused_when_anything_does_not_match()

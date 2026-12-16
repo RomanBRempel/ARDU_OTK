@@ -179,61 +179,17 @@ public sealed class TesterProtocolTests
     }
 
     [Fact]
-    public void Bundled_firmware_is_absent_without_manifest()
+    public void Esptool_is_found_only_in_install_folder()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "otk-tester-fw-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(dir, TesterService.FirmwareFolder));
+        var dir = Path.Combine(Path.GetTempPath(), "otk-tester-esptool-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(dir, TesterService.EsptoolFolder, "esptool");
+        Directory.CreateDirectory(folder);
         try
         {
-            Assert.Null(TesterService.FindBundledFirmware(dir));
+            Assert.Null(TesterService.FindEsptool(dir));
 
-            File.WriteAllBytes(Path.Combine(dir, TesterService.FirmwareFolder, TesterService.FirmwareImage), [1, 2, 3]);
-            File.WriteAllText(
-                Path.Combine(dir, TesterService.FirmwareFolder, TesterService.FirmwareManifest),
-                "﻿{\"version\":\"1.4.0\",\"chip\":\"ESP32-S3\"}");
-
-            var bundled = TesterService.FindBundledFirmware(dir);
-            Assert.Equal("1.4.0", bundled?.Version);
-            Assert.False(bundled!.CanFlashFromScratch);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public void Full_image_and_esptool_enable_flashing_from_scratch()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), "otk-tester-full-" + Guid.NewGuid().ToString("N"));
-        var folder = Path.Combine(dir, TesterService.FirmwareFolder);
-        Directory.CreateDirectory(Path.Combine(folder, "esptool"));
-        try
-        {
-            foreach (var name in new[] { TesterService.FirmwareImage, "bootloader.bin", "partitions.bin", "boot_app0.bin", "esptool/esptool.exe" })
-            {
-                File.WriteAllBytes(Path.Combine(folder, name), [1]);
-            }
-
-            File.WriteAllText(
-                Path.Combine(folder, TesterService.FirmwareManifest),
-                """
-                {"version":"0.19.0","chip":"ESP32-S3","flash":{"0x0":"bootloader.bin","0x8000":"partitions.bin","0xe000":"boot_app0.bin","0x10000":"esp32-tester.bin"}}
-                """);
-
-            var bundled = TesterService.FindBundledFirmware(dir)!;
-            Assert.True(bundled.CanFlashFromScratch);
-
-            var args = TesterService.EsptoolArguments(bundled, "COM17", 460800);
-            Assert.Equal(["--chip", "esp32s3", "--port", "COM17", "--baud", "460800"], args.Take(6));
-            Assert.Contains("write-flash", args);
-            var offsets = args.Where(a => a.StartsWith("0x", StringComparison.Ordinal)).ToList();
-            Assert.Equal(["0x0", "0x8000", "0xe000", "0x10000"], offsets);
-            Assert.EndsWith("esp32-tester.bin", args[^1], StringComparison.Ordinal);
-
-            // Отсутствующая часть образа — запись с нуля запрещена: плата осталась бы без загрузчика.
-            File.Delete(Path.Combine(folder, "bootloader.bin"));
-            Assert.False(TesterService.FindBundledFirmware(dir)!.CanFlashFromScratch);
+            File.WriteAllBytes(Path.Combine(folder, "esptool.exe"), [1]);
+            Assert.Equal(Path.Combine(folder, "esptool.exe"), TesterService.FindEsptool(dir));
         }
         finally
         {
