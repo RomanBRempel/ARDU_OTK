@@ -1,0 +1,44 @@
+name: ci
+
+# Сборка и тесты на каждый пуш в main и на каждый PR. Релиз (release.yml)
+# прогоняет тесты ещё раз сам, но узнавать о красных тестах в момент
+# выпуска поздно: слияние уже состоялось.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  station:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Сборка
+        run: dotnet build ARDU_OTK.slnx -c Release -warnaserror
+
+      - name: Тесты
+        run: dotnet test ARDU_OTK.slnx -c Release --no-build
+
+  tester-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Установить PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Сборка прошивки
+        working-directory: firmware/esp32-tester
+        run: pio run -e esp32s3
