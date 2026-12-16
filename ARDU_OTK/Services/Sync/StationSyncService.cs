@@ -64,6 +64,12 @@ public enum SyncState
 
     /// <summary>Работает.</summary>
     Running,
+
+    /// <summary>
+    /// Такт обмена упал на неожиданной ошибке (<see cref="StationSyncService.LastError"/>);
+    /// служба жива и повторит попытку.
+    /// </summary>
+    Failing,
 }
 
 /// <summary>
@@ -83,6 +89,7 @@ public sealed class StationSyncService : IAsyncDisposable
     private static readonly TimeSpan MinSyncGap = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan PeriodicSync = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(30);
 
     private readonly SqliteCalibrationStore _store;
     private readonly Action _recordsAdded;
@@ -122,6 +129,11 @@ public sealed class StationSyncService : IAsyncDisposable
 
     public SyncState State => _state;
 
+    /// <summary>Причина состояния <see cref="SyncState.Failing"/>; иначе <c>null</c>.</summary>
+    public string? LastError => _lastError;
+
+    private volatile string? _lastError;
+
     public IReadOnlyList<SyncPeer> Peers =>
         _peers.Values
             .Where(p => DateTimeOffset.UtcNow - p.LastSeenUtc < PeerLifetime)
@@ -147,15 +159,29 @@ public sealed class StationSyncService : IAsyncDisposable
     /// </summary>
     public void Nudge() => _wake.Release();
 
+    /// <remarks>
+    /// 🔴 Цикл не имеет права умереть. Он крутится в фоне, и исключение,
+    /// вылетевшее из него, никто не наблюдает: обмен молча останавливался до
+    /// перезапуска, а экран настроек продолжал показывать «Обмен работает».
+    /// Неожиданная ошибка — в состояние <see cref="SyncState.Failing"/> и
+    /// повтор через паузу; выход — только по остановке службы.
+    /// </remarks>
     private async Task RunAsync(CancellationToken ct)
     {
-        _node = await _store.GetNodeIdAsync(ct).ConfigureAwait(false);
         var configCheckedUtc = DateTimeOffset.MinValue;
 
         while (!ct.IsCancellationRequested)
         {
+            var wait = BeaconInterval;
             try
             {
+                // Узел — внутри такта: реестр, недоступный при запуске, не должен
+                // убивать службу навсегда.
+                if (_node.Length == 0)
+                {
+                    _node = await _store.GetNodeIdAsync(ct).ConfigureAwait(false);
+                }
+
                 if (DateTimeOffset.UtcNow - configCheckedUtc >= ConfigInterval || _session is null)
                 {
                     configCheckedUtc = DateTimeOffset.UtcNow;
@@ -179,10 +205,20 @@ public sealed class StationSyncService : IAsyncDisposable
             {
                 // Сеть или реестр временно недоступны: следующий такт попробует снова.
             }
+            catch (Exception ex)
+            {
+                // Любая неожиданность — в статус, а не наверх: служба живёт дальше.
+                // Настройка перечитывается заново: сессия могла остаться в
+                // состоянии, о котором цикл больше ничего не знает.
+                _lastError = "Обмен отметками: " + ex.Message;
+                SetState(SyncState.Failing, force: true);
+                configCheckedUtc = DateTimeOffset.MinValue;
+                wait = RetryAfterFailure;
+            }
 
             try
             {
-                if (await _wake.WaitAsync(BeaconInterval, ct).ConfigureAwait(false))
+                if (await _wake.WaitAsync(wait, ct).ConfigureAwait(false))
                 {
                     configCheckedUtc = DateTimeOffset.MinValue;
                 }
@@ -213,6 +249,8 @@ public sealed class StationSyncService : IAsyncDisposable
         var tag = PrecheckSync.NetworkTag(key!);
         if (_session is { } current && current.Tag == tag)
         {
+            // Сессия цела — после сбоя такта обмен снова объявляется работающим.
+            SetState(SyncState.Running);
             return;
         }
 
@@ -247,9 +285,14 @@ public sealed class StationSyncService : IAsyncDisposable
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void SetState(SyncState state)
+    private void SetState(SyncState state, bool force = false)
     {
-        if (_state != state)
+        if (state != SyncState.Failing)
+        {
+            _lastError = null;
+        }
+
+        if (_state != state || force)
         {
             _state = state;
             StatusChanged?.Invoke(this, EventArgs.Empty);

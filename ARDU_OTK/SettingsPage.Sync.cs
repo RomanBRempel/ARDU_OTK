@@ -48,6 +48,7 @@ public sealed partial class SettingsPage
             SyncState.Disabled => "Обмен выключен.",
             SyncState.NoNetwork => "Стенд не подключён к сети ОТК: отметки нечем подписать и проверить.",
             SyncState.PortBusy => "Порт обмена занят: на этом ПК уже запущен ARDU_OTK или другая программа.",
+            SyncState.Failing => (SyncService.LastError ?? "Обмен отметками дал сбой.") + " Повтор — автоматически.",
             _ => "Обмен работает.",
         };
 

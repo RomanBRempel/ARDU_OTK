@@ -162,6 +162,7 @@ public static class MavlinkCrc
 
             MavMessageId.RawImu => 144,
             MavMessageId.Attitude => 39,
+            MavMessageId.RcChannels => 118,
             MavMessageId.VfrHud => 20,
             MavMessageId.AutopilotVersion => 178,
             MavMessageId.Gps2Raw => 87,

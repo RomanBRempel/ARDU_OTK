@@ -155,14 +155,26 @@ public sealed partial class NetworkAdminPage : Page
 
     private async void OnIssueFileClick(object sender, RoutedEventArgs e)
     {
-        var picker = new Windows.Storage.Pickers.FileSavePicker();
-        WinRT.Interop.InitializeWithWindow.Initialize(
-            picker,
-            WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
-        picker.SuggestedFileName = "network";
-        picker.FileTypeChoices.Add("Пакет сети ОТК", new List<string> { ".otknet" });
+        Windows.Storage.StorageFile? file;
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileSavePicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(
+                picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            picker.SuggestedFileName = "network";
+            picker.FileTypeChoices.Add("Пакет сети ОТК", new List<string> { ".otknet" });
 
-        if (await picker.PickSaveFileAsync() is { } file)
+            file = await picker.PickSaveFileAsync();
+        }
+        catch (Exception ex)
+        {
+            // Отказ пикера в async void иначе ушёл бы мимо обработчика и погасил приложение.
+            Show("Не удалось открыть выбор файла: " + ex.Message, InfoBarSeverity.Error);
+            return;
+        }
+
+        if (file is not null)
         {
             await IssueAsync(file.Path).ConfigureAwait(true);
         }

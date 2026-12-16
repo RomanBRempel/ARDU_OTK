@@ -331,7 +331,7 @@ public sealed class SerialCompassCalibrationJob
                 CheckOutcome.Pass,
                 s.IsPresent
                     ? $"{DescribeDevice(s.DeviceId)}, EXTERNAL={s.ExternalFlag}, USE={s.UseFlag}, "
-                    + $"ORIENT={s.Orientation}, |OFS|={s.OffsetMagnitude:F1} мГс"
+                    + string.Create(CultureInfo.InvariantCulture, $"ORIENT={s.Orientation}, |OFS|={s.OffsetMagnitude:F1} мГс")
                     : "слот пуст"), ct).ConfigureAwait(false);
         }
 

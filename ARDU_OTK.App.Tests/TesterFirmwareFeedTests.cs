@@ -117,6 +117,53 @@ public sealed class TesterFirmwareFeedTests : IDisposable
     }
 
     [Theory]
+    [InlineData("<html>502 Bad Gateway</html>")]
+    [InlineData("{\"message\":\"API rate limit exceeded\"}")]
+    [InlineData("[{\"tag_name\":\"tester-v9.0.0\"}]")]
+    [InlineData("[{\"tag_name\":\"tester-v9.0.0\",\"draft\":\"no\",\"assets\":[]}]")]
+    [InlineData("[{\"tag_name\":42,\"assets\":[]}]")]
+    [InlineData("[{\"tag_name\":\"tester-v9.0.0\",\"assets\":{}}]")]
+    [InlineData("[1, \"x\", null]")]
+    public void Malformed_listing_means_no_release(string listing) =>
+        Assert.Null(TesterFirmwareFeed.SelectNewest(listing, "0.20.0"));
+
+    [Fact]
+    public void Newest_release_is_selected_and_broken_entries_skipped()
+    {
+        const string listing = """
+            [
+              {"tag_name":"tester-v0.21.0","draft":false,"assets":[
+                {"name":"esp32-tester.json","browser_download_url":"https://x/a"},
+                {"name":42},
+                "junk"]},
+              {"tag_name":"tester-v0.22.0","draft":true,"assets":[]},
+              {"tag_name":"tester-v0.23.0"},
+              {"tag_name":"v1.0.0","draft":false,"assets":[]},
+              {"tag_name":"tester-v0.19.0","draft":false,"assets":[]}
+            ]
+            """;
+
+        var newest = TesterFirmwareFeed.SelectNewest(listing, "0.20.0");
+
+        Assert.NotNull(newest);
+        Assert.Equal("0.21.0", newest.Value.Version);
+        Assert.Equal("https://x/a", Assert.Single(newest.Value.Urls).Value);
+    }
+
+    [Fact]
+    public async Task Download_with_malformed_listing_returns_null()
+    {
+        using var http = new HttpClient(new StubHandler("[{\"tag_name\":\"tester-v9.0.0\"}]"));
+        Assert.Null(await TesterFirmwareFeed.DownloadNewerAsync(http, Path.Combine(_root, "dl"), "0.20.0"));
+    }
+
+    private sealed class StubHandler(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body) });
+    }
+
+    [Theory]
     [InlineData("0.20.1", "0.19.9", 1)]
     [InlineData("0.20.10", "0.20.9", 1)]
     [InlineData("1.0.0", "1.0.0", 0)]
