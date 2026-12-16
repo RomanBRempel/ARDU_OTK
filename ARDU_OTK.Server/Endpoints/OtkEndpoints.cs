@@ -37,7 +37,17 @@ public static class OtkEndpoints
     {
         auth.MapPost("/login", async Task<Results<Ok<LoginResponse>, ProblemHttpResult>> (LoginRequest request, ServerStore store, CancellationToken ct) =>
             {
-                var (outcome, response) = await store.LoginAsync(request, ct);
+                LoginOutcome outcome;
+                LoginResponse? response;
+                try
+                {
+                    (outcome, response) = await store.LoginAsync(request, ct);
+                }
+                catch (StoreRuleException ex)
+                {
+                    return TypedResults.Problem(ex.Message, statusCode: StatusCodes.Status400BadRequest);
+                }
+
                 return outcome switch
                 {
                     LoginOutcome.Success => TypedResults.Ok(response!),

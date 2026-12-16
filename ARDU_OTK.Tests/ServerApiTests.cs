@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using ARDU_OTK.Server.Data;
 using ARDU_OTK.Shared.Contracts;
 using ARDU_OTK.Shared.Security;
 
@@ -42,6 +43,59 @@ public sealed class AuthTests
         server.Clock.Now += TimeSpan.FromMinutes(16);
         var unlocked = await server.TryLoginAsync(OtkServer.AdminLogin, OtkServer.AdminPassword);
         Assert.Equal(HttpStatusCode.OK, unlocked.StatusCode);
+    }
+
+    [Fact]
+    public async Task Unknown_login_locks_exactly_like_existing_one()
+    {
+        using var server = new OtkServer();
+        await server.AdminAsync();
+
+        for (var i = 0; i < ServerStore.MaxFailedLogins; i++)
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await server.TryLoginAsync("nobody", "whatever-1")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await server.TryLoginAsync(OtkServer.AdminLogin, "wrong-password")).StatusCode);
+        }
+
+        var unknown = await server.TryLoginAsync("nobody", "whatever-1");
+        var existing = await server.TryLoginAsync(OtkServer.AdminLogin, OtkServer.AdminPassword);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, unknown.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, existing.StatusCode);
+        Assert.Equal(await DetailAsync(unknown), await DetailAsync(existing));
+
+        server.Clock.Now += ServerStore.LockoutDuration + TimeSpan.FromMinutes(1);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await server.TryLoginAsync("nobody", "whatever-1")).StatusCode);
+
+        static async Task<string?> DetailAsync(HttpResponseMessage response) =>
+            (await response.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ProblemDetails>())?.Detail;
+    }
+
+    [Fact]
+    public async Task Parallel_wrong_passwords_are_all_counted()
+    {
+        using var server = new OtkServer();
+        await server.AdminAsync();
+
+        // Хеш считается вне очереди записи: параллельные попытки не должны
+        // затереть друг другу счёт неудач.
+        await Task.WhenAll(Enumerable.Range(0, ServerStore.MaxFailedLogins)
+            .Select(_ => server.TryLoginAsync(OtkServer.AdminLogin, "wrong-password")));
+
+        var locked = await server.TryLoginAsync(OtkServer.AdminLogin, OtkServer.AdminPassword);
+        Assert.Equal(HttpStatusCode.TooManyRequests, locked.StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_without_station_id_is_rejected()
+    {
+        using var server = new OtkServer();
+        await server.AdminAsync();
+
+        var response = await server.CreateClient().PostAsJsonAsync("/api/auth/login",
+            new LoginRequest(OtkServer.AdminLogin, OtkServer.AdminPassword, Guid.Empty, "Стенд-1"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
@@ -140,6 +194,24 @@ public sealed class ReferenceTests
 
         var tampered = OtkServer.Package("Борт-Б", scriptHash: new string('0', 64));
         var response = await admin.PostAsJsonAsync("/api/references", new PublishReferenceRequest(tampered));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("\"Scripts\":null")]
+    [InlineData("\"Scripts\":[null]")]
+    [InlineData("\"Scripts\":[{\"Path\":\"APM/scripts/a.lua\",\"Text\":null,\"Hash\":null}]")]
+    public async Task Package_with_null_scripts_is_rejected_not_failed(string scripts)
+    {
+        using var server = new OtkServer();
+        var admin = await server.AdminAsync();
+
+        var valid = OtkServer.Package("Борт-Г");
+        var json = System.Text.RegularExpressions.Regex.Replace(
+            valid, "\"Scripts\":\\[.*\\]", scripts.Replace("$", "$$", StringComparison.Ordinal));
+        Assert.NotEqual(valid, json);
+        var response = await admin.PostAsJsonAsync("/api/references", new PublishReferenceRequest(json));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }

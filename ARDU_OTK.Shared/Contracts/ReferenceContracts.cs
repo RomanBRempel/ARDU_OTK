@@ -138,12 +138,27 @@ public sealed class ReferencePackageHeader
             return null;
         }
 
+        // Пакет приходит из сети: явный null в JSON обходит значения по
+        // умолчанию у свойств, и разбор не должен падать на нём исключением —
+        // это отказ пакета с объяснением, а не ошибка сервера.
+        if (header.Scripts is null)
+        {
+            error = "В пакете нет списка скриптов.";
+            return null;
+        }
+
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var script in header.Scripts)
         {
-            if (string.IsNullOrWhiteSpace(script.Path) || !paths.Add(script.Path))
+            if (script is null || string.IsNullOrWhiteSpace(script.Path) || !paths.Add(script.Path))
             {
-                error = $"Скрипт без пути либо путь повторяется: «{script.Path}».";
+                error = $"Скрипт без пути либо путь повторяется: «{script?.Path}».";
+                return null;
+            }
+
+            if (script.Text is null || script.Hash is null)
+            {
+                error = $"У скрипта «{script.Path}» нет текста либо хеша.";
                 return null;
             }
 
@@ -162,6 +177,6 @@ public sealed class ReferencePackageHeader
         return header;
     }
 
-    private static bool IsSha256Hex(string value) =>
-        value.Length == 64 && value.All(char.IsAsciiHexDigit);
+    private static bool IsSha256Hex(string? value) =>
+        value is not null && value.Length == 64 && value.All(char.IsAsciiHexDigit);
 }
