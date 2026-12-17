@@ -5,6 +5,20 @@
 namespace {
 constexpr const char *kFormatTag = "ardu-otk-precheck/1";           // PrecheckSignature.FormatTag
 constexpr const char *kFormatTagMaster = "ardu-otk-precheck/2";     // PrecheckSignature.FormatTagWithMaster
+constexpr const char *kFormatTagMode = "ardu-otk-precheck/3";       // PrecheckSignature.FormatTagWithMode
+
+// Итог датчика в канонической форме: "1", "0" или пусто — не проверялся.
+const char *flagText(int8_t value) {
+    return value > 0 ? "1" : value == 0 ? "0" : "";
+}
+
+void putFlag(JsonObject r, const char *name, int8_t value) {
+    if (value < 0) {
+        r[name] = nullptr;
+    } else {
+        r[name] = value > 0;
+    }
+}
 } // namespace
 
 namespace otk {
@@ -43,8 +57,11 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
     // 🔴 Каноническая форма — PrecheckSignature.Canonical на станции, байт в байт.
     String canonical;
     canonical.reserve(512 + detail.length());
-    const bool with_master = rec.masterId.length() > 0;
-    canonical += with_master ? kFormatTagMaster : kFormatTag; canonical += '\n';
+    // PrecheckSignature.NeedsModeFormat: формат /3 — у всякой отметки не вида
+    // «params» или с итогом датчика; обычные сверки — /1 и /2, как прежде.
+    const bool with_mode = rec.mode != "params" || rec.gps >= 0 || rec.compass >= 0;
+    const bool with_master = with_mode || rec.masterId.length() > 0;
+    canonical += with_mode ? kFormatTagMode : with_master ? kFormatTagMaster : kFormatTag; canonical += '\n';
     canonical += rec.id; canonical += '\n';
     canonical += rec.boardUid; canonical += '\n';
     canonical += "esp32"; canonical += '\n';
@@ -58,6 +75,11 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
     if (with_master) {
         canonical += rec.masterId; canonical += '\n';
         canonical += rec.masterName; canonical += '\n';
+    }
+    if (with_mode) {
+        canonical += rec.mode; canonical += '\n';
+        canonical += flagText(rec.gps); canonical += '\n';
+        canonical += flagText(rec.compass); canonical += '\n';
     }
     canonical += detail;
 
@@ -82,9 +104,14 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
     r["detail"] = detail;
     r["checkedUtc"] = checked;
     r["signature"] = signature;
-    if (with_master) {
+    if (rec.masterId.length() > 0) {
         r["masterId"] = rec.masterId;
         r["masterName"] = rec.masterName;
+    }
+    if (with_mode) {
+        r["mode"] = rec.mode;
+        putFlag(r, "gps", rec.gps);
+        putFlag(r, "compass", rec.compass);
     }
     return true;
 }

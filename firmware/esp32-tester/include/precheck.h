@@ -16,7 +16,10 @@ enum class PrecheckPhase : uint8_t {
     READING,        // Читаем таблицу параметров
     PASS,           // Борт совпал с эталоном
     FAIL,           // Есть расхождения
-    ERROR           // Проверка не выполнена (нет UID, связь, недочитанные параметры)
+    ERROR,          // Проверка не выполнена (нет UID, связь, недочитанные параметры)
+    SERVICE,        // Сервисный борт: ждём данные GPS и компаса (параметры не читаются)
+    SERVICE_PASS,   // Сервис: GPS и компас подключены и шлют данные
+    SERVICE_FAIL    // Сервис: нет данных GPS или компаса
 };
 
 struct PrecheckView {
@@ -25,6 +28,8 @@ struct PrecheckView {
     uint16_t total = 0;
     uint16_t mismatches = 0;
     uint16_t fixed = 0;      // Параметров, которые тестер записал в борт из эталона
+    int8_t gps = -1;         // Итог сервисной проверки: 1 — есть, 0 — нет, -1 — не проверялся
+    int8_t compass = -1;
     char message[40] = "";
 };
 
@@ -81,6 +86,15 @@ private:
     void evaluate();
     bool isControlled(const char *name) const;
 
+    // Сервисная проверка (борт из списка сервисных, OtkStore::isServiceUid).
+    void startService(uint32_t now);
+    void updateService(uint32_t now);
+    void onServiceMessage(const mavlink_message_t &msg);
+    void requestServiceStreams();
+    bool serviceGpsOk() const;
+    bool serviceCompassOk() const;
+    void finishService();
+
     OtkStore *store_ = nullptr;
     ArduPilotChecker *checker_ = nullptr;
     UsbCdcHost *usb_ = nullptr;
@@ -105,6 +119,20 @@ private:
     };
     std::vector<Fix> fixes_;
     bool fix_round_ = false;
+
+    // Что пришло за окно сервисной проверки.
+    struct ServiceState {
+        bool sys_status = false;        // пришёл SYS_STATUS
+        uint32_t present = 0, health = 0;
+        bool gps_msg = false;           // пришёл GPS_RAW_INT
+        uint8_t gps_fix = 0;            // лучший fix_type за окно
+        bool mag_msg = false;           // пришло поле магнитометра (RAW_IMU / SCALED_IMU*)
+        bool mag_nonzero = false;
+        bool mag_changed = false;
+        int16_t mag_first[3] = {0, 0, 0};
+        uint32_t last_request_ms = 0;
+    };
+    ServiceState svc_{};
 
     // Повтор сверки после ошибки, когда полётник на связи (update).
     static constexpr uint8_t kRetries = 3;

@@ -20,6 +20,9 @@ constexpr const char *kQueueTmp = "/q.tmp";
 // порча флеша) — сюда, для разбора, а не в вечный хвост очереди.
 constexpr const char *kBadDir = "/bad";
 constexpr const char *kNvs = "otk";
+// Список сервисных бортов: первая строка — отпечаток, дальше UID по строке.
+constexpr const char *kSvcFile = "/svc.txt";
+constexpr const char *kSvcTmp = "/svc.tmp";
 
 // Поля заголовка эталона пишутся через табуляцию: знак табуляции и перевод
 // строки в них недопустимы, иначе файл перестанет разбираться.
@@ -61,16 +64,18 @@ bool OtkStore::begin() {
     prefs.end();
 
     loadReference();
+    loadServiceList();
 
     // Уборка до первого счёта очереди: oldest() уносит нечитаемые файлы в /bad.
     QueuedRecord probe;
     oldest(probe);
 
-    Serial.printf("[STORE] boot=%lu reference=%s key=%s queue=%u\n",
+    Serial.printf("[STORE] boot=%lu reference=%s key=%s queue=%u service=%u\n",
                   static_cast<unsigned long>(boot_id_),
                   has_reference_ ? ref_name_.c_str() : "(none)",
                   has_key_ ? "set" : "none",
-                  static_cast<unsigned>(queueSize()));
+                  static_cast<unsigned>(queueSize()),
+                  static_cast<unsigned>(svc_uids_.size()));
     return true;
 }
 
@@ -210,6 +215,144 @@ bool OtkStore::commitReference(String &error) {
 
     Serial.printf("[STORE] reference '%s' loaded: %u params, %u rules\n",
                   ref_name_.c_str(), static_cast<unsigned>(params_.size()), static_cast<unsigned>(rules_.size()));
+    return true;
+}
+
+// --- Сервисные борта -------------------------------------------------------
+
+namespace {
+// UID в форме станции (ServiceBoardRecord.NormalizeUid): hex в верхнем регистре.
+bool validServiceUid(const char *uid) {
+    const size_t len = uid == nullptr ? 0 : strlen(uid);
+    if (len == 0 || len > 39) {
+        return false;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        const char c = uid[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+void OtkStore::loadServiceList() {
+    svc_hash_ = String();
+    svc_uids_.clear();
+
+    File f = LittleFS.open(kSvcFile, "r");
+    if (!f) {
+        return;
+    }
+    String hash = f.readStringUntil('\n');
+    hash.trim();
+    std::vector<String> uids;
+    while (f.available() && uids.size() < kMaxServiceUids) {
+        String uid = f.readStringUntil('\n');
+        uid.trim();
+        if (validServiceUid(uid.c_str())) {
+            uids.push_back(uid);
+        }
+    }
+    f.close();
+
+    std::sort(uids.begin(), uids.end(), [](const String &a, const String &b) { return strcmp(a.c_str(), b.c_str()) < 0; });
+    svc_hash_ = hash;
+    svc_uids_ = std::move(uids);
+}
+
+bool OtkStore::isServiceUid(const char *uid) const {
+    if (uid == nullptr || uid[0] == '\0') {
+        return false;
+    }
+    auto it = std::lower_bound(svc_uids_.begin(), svc_uids_.end(), uid,
+                               [](const String &a, const char *b) { return strcmp(a.c_str(), b) < 0; });
+    return it != svc_uids_.end() && strcmp(it->c_str(), uid) == 0;
+}
+
+bool OtkStore::beginServiceList(const char *hash, uint32_t count, String &error) {
+    if (!cleanField(hash) || strlen(hash) > 64) {
+        error = "отпечаток списка — одной строкой";
+        return false;
+    }
+    if (count > kMaxServiceUids) {
+        error = "сервисных бортов больше, чем держит тестер (512)";
+        return false;
+    }
+    svc_upload_ = true;
+    svc_upload_hash_ = hash;
+    svc_upload_expected_ = count;
+    svc_upload_uids_.clear();
+    svc_upload_uids_.reserve(count);
+    return true;
+}
+
+bool OtkStore::appendServiceUid(const char *uid, String &error) {
+    if (!svc_upload_) {
+        error = "загрузка списка сервисных бортов не начата";
+        return false;
+    }
+    if (!validServiceUid(uid)) {
+        error = String("UID не hex: ") + (uid ? uid : "");
+        return false;
+    }
+    // Станция шлёт список по возрастанию. Повтор кадра (ответ потерялся, станция
+    // повторила запрос) приносит уже принятые UID — они пропускаются.
+    if (!svc_upload_uids_.empty()) {
+        const int order = strcmp(uid, svc_upload_uids_.back().c_str());
+        if (order <= 0) {
+            if (std::binary_search(svc_upload_uids_.begin(), svc_upload_uids_.end(), String(uid),
+                                   [](const String &a, const String &b) { return strcmp(a.c_str(), b.c_str()) < 0; })) {
+                return true;
+            }
+            error = "список сервисных бортов не по возрастанию";
+            return false;
+        }
+    }
+    if (svc_upload_uids_.size() >= svc_upload_expected_) {
+        error = "UID больше, чем объявлено";
+        return false;
+    }
+    svc_upload_uids_.push_back(String(uid));
+    return true;
+}
+
+bool OtkStore::commitServiceList(String &error) {
+    if (!svc_upload_) {
+        error = "загрузка списка сервисных бортов не начата";
+        return false;
+    }
+    svc_upload_ = false;
+    if (svc_upload_uids_.size() != svc_upload_expected_) {
+        svc_upload_uids_.clear();
+        error = "список сервисных бортов пришёл не полностью";
+        return false;
+    }
+
+    // 🔴 Как эталон: прежний список заменяется только целым новым.
+    File f = LittleFS.open(kSvcTmp, "w");
+    if (!f) {
+        error = "список не сохранён";
+        return false;
+    }
+    f.print(svc_upload_hash_);
+    f.print('\n');
+    for (const String &uid : svc_upload_uids_) {
+        f.print(uid);
+        f.print('\n');
+    }
+    f.close();
+    LittleFS.remove(kSvcFile);
+    if (!LittleFS.rename(kSvcTmp, kSvcFile)) {
+        error = "список не сохранён";
+        return false;
+    }
+
+    svc_hash_ = svc_upload_hash_;
+    svc_uids_ = std::move(svc_upload_uids_);
+    svc_upload_uids_.clear();
+    Serial.printf("[STORE] service list: %u boards\n", static_cast<unsigned>(svc_uids_.size()));
     return true;
 }
 
@@ -375,6 +518,15 @@ bool OtkStore::enqueue(QueuedRecord &rec) {
         doc["masterId"] = rec.masterId;
         doc["masterName"] = rec.masterName;
     }
+    if (rec.mode != "params") {
+        doc["mode"] = rec.mode;
+    }
+    if (rec.gps >= 0) {
+        doc["gps"] = rec.gps;
+    }
+    if (rec.compass >= 0) {
+        doc["compass"] = rec.compass;
+    }
     doc["bootId"] = rec.bootId;
     doc["uptimeMs"] = rec.uptimeMs;
     doc["unixMs"] = rec.unixMs;
@@ -421,6 +573,10 @@ bool OtkStore::readRecord(File &f, QueuedRecord &rec) {
     rec.detail = doc["detail"].as<String>();
     rec.masterId = doc["masterId"] | "";
     rec.masterName = doc["masterName"] | "";
+    // Записи прежних прошивок полей вида не несут: это сверки параметров.
+    rec.mode = doc["mode"] | "params";
+    rec.gps = doc["gps"] | static_cast<int8_t>(-1);
+    rec.compass = doc["compass"] | static_cast<int8_t>(-1);
     rec.bootId = doc["bootId"] | 0u;
     rec.uptimeMs = doc["uptimeMs"] | 0u;
     rec.unixMs = doc["unixMs"] | static_cast<uint64_t>(0);

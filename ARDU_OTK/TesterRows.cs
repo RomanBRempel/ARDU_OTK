@@ -121,9 +121,10 @@ public sealed class TesterRow : INotifyPropertyChanged
         {
             var reference = _info?.Reference?.Name ?? _network?.ReferenceName;
             var queue = _info?.Queue ?? _network?.Queue ?? 0;
+            var service = _info?.Service?.Count ?? _network?.ServiceCount;
             return string.Create(
                 CultureInfo.CurrentCulture,
-                $"мастер {(MasterName.Length > 0 ? MasterName : "не закреплён")} · прошивка {(Firmware.Length == 0 ? "?" : Firmware)} · эталон {(reference is { Length: > 0 } ? reference : "не загружен")} · не отдано {queue}");
+                $"мастер {(MasterName.Length > 0 ? MasterName : "не закреплён")} · прошивка {(Firmware.Length == 0 ? "?" : Firmware)} · эталон {(reference is { Length: > 0 } ? reference : "не загружен")}{(service is { } n ? $" · сервисных бортов {n}" : string.Empty)} · не отдано {queue}");
         }
     }
 

@@ -103,6 +103,11 @@ void StatusDisplay::precheckLine(const PrecheckView &pre, char *line, size_t len
         case PrecheckPhase::PASS:         snprintf(line, len, "REF: PASS"); break;
         case PrecheckPhase::FAIL:         snprintf(line, len, "REF: FAIL (%u)", pre.mismatches); break;
         case PrecheckPhase::ERROR:        snprintf(line, len, "REF: %.16s", pre.message); break;
+        case PrecheckPhase::SERVICE:      snprintf(line, len, "SVC: GPS+MAG wait"); break;
+        case PrecheckPhase::SERVICE_PASS:
+        case PrecheckPhase::SERVICE_FAIL:
+            snprintf(line, len, "SVC GPS:%s MAG:%s", pre.gps > 0 ? "yes" : "no", pre.compass > 0 ? "yes" : "no");
+            break;
         default:                          snprintf(line, len, "REF: -"); break;
     }
 }
@@ -122,7 +127,7 @@ void StatusDisplay::updateLeds(const FcCheckResult &res, const PrecheckView &pre
     setRgb(on ? br * signal.r / 4 : 0, on ? br * signal.g / 4 : 0, on ? br * signal.b / 4 : 0);
 
     // Дискретные светодиоды (если распаяны) различают меньше; основной индикатор — RGB.
-    const bool good = strcmp(signal.code, "green") == 0;
+    const bool good = strncmp(signal.code, "green", 5) == 0;
     const bool waiting = signal.code[0] == 'c' || signal.code[0] == 'y' || signal.code[0] == 'b';
     setDiscreteLed(PIN_LED_OK, good && on);
     setDiscreteLed(PIN_LED_ERR, !good && !waiting && on);

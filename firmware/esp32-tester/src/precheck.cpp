@@ -57,6 +57,7 @@ void Precheck::reset() {
     fix_round_ = false;
     fix_next_ = 0;
     fixing_ = false;
+    svc_ = ServiceState{};
 }
 
 void Precheck::fail(const char *message) {
@@ -104,13 +105,29 @@ void Precheck::update() {
     switch (view_.phase) {
         case PrecheckPhase::IDLE:
             if (res.status == CheckStatus::ARDUPILOT_OK) {
-                if (!store_->hasReference()) {
+                // Без эталона сверять не с чем, но сервисному борту эталон не
+                // нужен: при непустом списке сервисных сначала узнаём UID.
+                if (!store_->hasReference() && store_->serviceCount() == 0) {
                     view_.phase = PrecheckPhase::NO_REFERENCE;
                     return;
                 }
                 view_.phase = PrecheckPhase::WAIT_VERSION;
                 phase_started_ms_ = now;
             }
+            return;
+
+        case PrecheckPhase::NO_REFERENCE:
+            // Эталон или список сервисных пришли, пока борт подключён: проверка
+            // начинается без переподключения.
+            if (res.status == CheckStatus::ARDUPILOT_OK &&
+                (store_->hasReference() ||
+                 (res.has_version ? store_->isServiceUid(res.board_uid) : store_->serviceCount() > 0))) {
+                view_.phase = PrecheckPhase::IDLE;
+            }
+            return;
+
+        case PrecheckPhase::SERVICE:
+            updateService(now);
             return;
 
         case PrecheckPhase::WAIT_VERSION:
@@ -121,6 +138,14 @@ void Precheck::update() {
             if (res.has_version) {
                 if (res.board_uid[0] == '\0') {
                     fail("FC sent no UID");
+                    return;
+                }
+                if (store_->isServiceUid(res.board_uid)) {
+                    startService(now);
+                    return;
+                }
+                if (!store_->hasReference()) {
+                    view_.phase = PrecheckPhase::NO_REFERENCE;
                     return;
                 }
                 view_.phase = PrecheckPhase::READING;
@@ -186,6 +211,10 @@ void Precheck::onMessageThunk(const mavlink_message_t &msg, void *ctx) {
 }
 
 void Precheck::onMessage(const mavlink_message_t &msg) {
+    if (view_.phase == PrecheckPhase::SERVICE) {
+        onServiceMessage(msg);
+        return;
+    }
     if (view_.phase != PrecheckPhase::READING || msg.msgid != MAVLINK_MSG_ID_PARAM_VALUE) {
         return;
     }
@@ -508,6 +537,203 @@ void Precheck::evaluate() {
                   rec.verdict.c_str(), rec.boardUid.c_str(), static_cast<unsigned>(total), rec.id.c_str());
 }
 
+// --- Сервисная проверка ----------------------------------------------------
+//
+// Борт из списка сервисных станции: параметры не читаются и не пишутся,
+// эталон не нужен. Проверяется, что к полётнику подключены GPS и компас и от
+// них идут данные (docs/esp32-tester-protocol.md, «Сервисная проверка»):
+//   GPS    — пришёл GPS_RAW_INT с fix_type >= 1 (приёмник отвечает; фикс в
+//            помещении не нужен) и в SYS_STATUS датчик GPS есть и исправен;
+//   компас — в SYS_STATUS магнитометр есть и исправен, а поле магнитометра
+//            (RAW_IMU / SCALED_IMU*) не нулевое и меняется за окно.
+
+void Precheck::startService(uint32_t now) {
+    view_.phase = PrecheckPhase::SERVICE;
+    phase_started_ms_ = now;
+    svc_ = ServiceState{};
+    requestServiceStreams();
+    svc_.last_request_ms = now;
+    Serial.printf("[PRECHECK] service board %s: checking GPS and compass\n", checker_->result().board_uid);
+}
+
+void Precheck::requestServiceStreams() {
+    const FcCheckResult &res = checker_->result();
+    const uint16_t wanted[] = {MAVLINK_MSG_ID_SYS_STATUS, MAVLINK_MSG_ID_GPS_RAW_INT, MAVLINK_MSG_ID_RAW_IMU};
+    for (uint16_t id : wanted) {
+        if ((id == MAVLINK_MSG_ID_SYS_STATUS && svc_.sys_status) ||
+            (id == MAVLINK_MSG_ID_GPS_RAW_INT && svc_.gps_msg) ||
+            (id == MAVLINK_MSG_ID_RAW_IMU && svc_.mag_msg)) {
+            continue;
+        }
+        mavlink_message_t msg;
+        mavlink_msg_command_long_pack(TESTER_MAVLINK_SYSID, TESTER_MAVLINK_COMPID, &msg, res.sysid, res.compid,
+                                      MAV_CMD_SET_MESSAGE_INTERVAL, 0, static_cast<float>(id),
+                                      static_cast<float>(SERVICE_STREAM_INTERVAL_US), 0, 0, 0, 0, 0);
+        checker_->send(*usb_, msg);
+    }
+}
+
+void Precheck::onServiceMessage(const mavlink_message_t &msg) {
+    switch (msg.msgid) {
+        case MAVLINK_MSG_ID_SYS_STATUS: {
+            mavlink_sys_status_t st;
+            mavlink_msg_sys_status_decode(&msg, &st);
+            svc_.sys_status = true;
+            svc_.present = st.onboard_control_sensors_present;
+            svc_.health = st.onboard_control_sensors_health;
+            break;
+        }
+        case MAVLINK_MSG_ID_GPS_RAW_INT: {
+            mavlink_gps_raw_int_t gps;
+            mavlink_msg_gps_raw_int_decode(&msg, &gps);
+            svc_.gps_msg = true;
+            if (gps.fix_type > svc_.gps_fix) {
+                svc_.gps_fix = gps.fix_type;
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_RAW_IMU:
+        case MAVLINK_MSG_ID_SCALED_IMU:
+        case MAVLINK_MSG_ID_SCALED_IMU2: {
+            int16_t mag[3];
+            if (msg.msgid == MAVLINK_MSG_ID_RAW_IMU) {
+                mavlink_raw_imu_t imu;
+                mavlink_msg_raw_imu_decode(&msg, &imu);
+                mag[0] = imu.xmag; mag[1] = imu.ymag; mag[2] = imu.zmag;
+            } else if (msg.msgid == MAVLINK_MSG_ID_SCALED_IMU) {
+                mavlink_scaled_imu_t imu;
+                mavlink_msg_scaled_imu_decode(&msg, &imu);
+                mag[0] = imu.xmag; mag[1] = imu.ymag; mag[2] = imu.zmag;
+            } else {
+                mavlink_scaled_imu2_t imu;
+                mavlink_msg_scaled_imu2_decode(&msg, &imu);
+                mag[0] = imu.xmag; mag[1] = imu.ymag; mag[2] = imu.zmag;
+            }
+            const bool nonzero = mag[0] != 0 || mag[1] != 0 || mag[2] != 0;
+            if (!nonzero) {
+                break;   // нули шлёт борт без компаса — это не данные
+            }
+            if (!svc_.mag_nonzero) {
+                memcpy(svc_.mag_first, mag, sizeof(mag));
+                svc_.mag_nonzero = true;
+            } else if (memcmp(svc_.mag_first, mag, sizeof(mag)) != 0) {
+                svc_.mag_changed = true;
+            }
+            svc_.mag_msg = true;
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+bool Precheck::serviceGpsOk() const {
+    const uint32_t bit = MAV_SYS_STATUS_SENSOR_GPS;
+    return svc_.gps_msg && svc_.gps_fix >= GPS_FIX_TYPE_NO_FIX && svc_.sys_status &&
+           (svc_.present & bit) != 0 && (svc_.health & bit) != 0;
+}
+
+bool Precheck::serviceCompassOk() const {
+    const uint32_t bit = MAV_SYS_STATUS_SENSOR_3D_MAG;
+    return svc_.sys_status && (svc_.present & bit) != 0 && (svc_.health & bit) != 0 &&
+           svc_.mag_nonzero && svc_.mag_changed;
+}
+
+void Precheck::updateService(uint32_t now) {
+    const FcCheckResult &res = checker_->result();
+    if (res.status != CheckStatus::ARDUPILOT_OK) {
+        failOnStatus(res.status);
+        return;
+    }
+
+    // Оба есть — итог сразу; иначе ждём окно целиком: компас мог ещё не
+    // успеть «шевельнуться», а GPS — ответить после холодного старта.
+    if (serviceGpsOk() && serviceCompassOk()) {
+        finishService();
+        return;
+    }
+    if (otk::since(now, phase_started_ms_) >= SERVICE_CHECK_WINDOW_MS) {
+        finishService();
+        return;
+    }
+    if (otk::since(now, svc_.last_request_ms) >= SERVICE_STREAM_REQUEST_MS) {
+        svc_.last_request_ms = now;
+        requestServiceStreams();
+    }
+}
+
+void Precheck::finishService() {
+    const FcCheckResult &res = checker_->result();
+    const bool gps = serviceGpsOk();
+    const bool compass = serviceCompassOk();
+
+    // Что именно пришло — в пометки отметки: по ним на стенде видно, какой
+    // признак не выполнился, а критерии проверяются на живом борте.
+    JsonDocument detail;
+    JsonArray items = detail.to<JsonArray>();
+    auto note = [&](const char *name, const String &text) {
+        JsonObject o = items.add<JsonObject>();
+        o["name"] = name;
+        o["kind"] = "note";
+        o["expected"] = nullptr;
+        o["actual"] = text;
+    };
+    auto sensorText = [&](uint32_t bit) -> String {
+        if (!svc_.sys_status) return "SYS_STATUS не пришёл";
+        if ((svc_.present & bit) == 0) return "в SYS_STATUS нет";
+        return (svc_.health & bit) != 0 ? "в SYS_STATUS исправен" : "в SYS_STATUS неисправен";
+    };
+
+    String gps_text = "GPS: ";
+    if (svc_.gps_msg) {
+        gps_text += "GPS_RAW_INT fix ";
+        gps_text += static_cast<unsigned>(svc_.gps_fix);
+    } else {
+        gps_text += "GPS_RAW_INT не пришёл";
+    }
+    gps_text += ", ";
+    gps_text += sensorText(MAV_SYS_STATUS_SENSOR_GPS);
+    note("@gps", gps_text);
+
+    String mag_text = "компас: ";
+    mag_text += sensorText(MAV_SYS_STATUS_SENSOR_3D_MAG);
+    mag_text += ", поле ";
+    mag_text += !svc_.mag_nonzero ? "не пришло или нулевое" : svc_.mag_changed ? "меняется" : "не меняется";
+    note("@compass", mag_text);
+
+    QueuedRecord rec;
+    rec.id = otk::uuid4();
+    rec.boardUid = res.board_uid;
+    // Эталона у сервисной проверки нет: ни ключа, ни хеша.
+    rec.firmware = firmwareString(res);
+    char board_type[12];
+    snprintf(board_type, sizeof(board_type), "0x%08lX", static_cast<unsigned long>(res.board_version));
+    rec.boardType = board_type;
+    rec.verdict = gps && compass ? "pass" : "fail";
+    rec.mode = "service";
+    rec.gps = gps ? 1 : 0;
+    rec.compass = compass ? 1 : 0;
+    rec.masterId = store_->masterId();
+    rec.masterName = store_->masterName();
+    serializeJson(detail, rec.detail);
+    rec.bootId = store_->bootId();
+    rec.uptimeMs = millis();
+    uint64_t unix_ms = 0;
+    rec.unixMs = store_->nowUnixMs(unix_ms) ? unix_ms : 0;
+
+    view_.gps = rec.gps;
+    view_.compass = rec.compass;
+    view_.phase = gps && compass ? PrecheckPhase::SERVICE_PASS : PrecheckPhase::SERVICE_FAIL;
+
+    if (!store_->enqueue(rec)) {
+        strncpy(view_.message, "record not saved", sizeof(view_.message) - 1);
+    }
+
+    Serial.printf("[PRECHECK] service %s: UID %s, GPS %s, compass %s, record %s\n",
+                  rec.verdict.c_str(), rec.boardUid.c_str(), gps ? "yes" : "no", compass ? "yes" : "no",
+                  rec.id.c_str());
+}
+
 namespace {
 const char *phaseName(PrecheckPhase phase) {
     switch (phase) {
@@ -517,6 +743,9 @@ const char *phaseName(PrecheckPhase phase) {
         case PrecheckPhase::PASS:         return "pass";
         case PrecheckPhase::FAIL:         return "fail";
         case PrecheckPhase::ERROR:        return "error";
+        case PrecheckPhase::SERVICE:      return "service_wait";
+        case PrecheckPhase::SERVICE_PASS: return "service_pass";
+        case PrecheckPhase::SERVICE_FAIL: return "service_fail";
         default:                          return "idle";
     }
 }
@@ -540,6 +769,10 @@ LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre) {
         case PrecheckPhase::FAIL:         return {"magenta", 4, 0, 4, LedBlink::STEADY};
         case PrecheckPhase::ERROR:        return {"orange", 4, 1, 0, LedBlink::STEADY};
         case PrecheckPhase::PASS:         return {"green", 0, 4, 0, LedBlink::STEADY};
+        // Сервис — те же цвета итога, но мигают: годность к сдаче не проверялась.
+        case PrecheckPhase::SERVICE:      return {"yellow_fast", 4, 4, 0, LedBlink::FAST};
+        case PrecheckPhase::SERVICE_PASS: return {"green_slow", 0, 4, 0, LedBlink::SLOW};
+        case PrecheckPhase::SERVICE_FAIL: return {"magenta_slow", 4, 0, 4, LedBlink::SLOW};
         case PrecheckPhase::READING:
             // Перечитывает таблицу после записи эталона в борт.
             if (pre.fixed > 0) {
@@ -563,6 +796,12 @@ void Precheck::describe(JsonObject out) const {
     }
     if (view_.fixed > 0) {
         out["fixed"] = view_.fixed;
+    }
+    if (view_.gps >= 0) {
+        out["gps"] = view_.gps > 0;
+    }
+    if (view_.compass >= 0) {
+        out["compass"] = view_.compass > 0;
     }
     if (view_.phase == PrecheckPhase::READING) {
         out["received"] = view_.received;

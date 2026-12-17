@@ -61,6 +61,17 @@ public static class PrecheckSync
     public static string Digest(IReadOnlyDictionary<string, long> vector, IEnumerable<MasterRecord> masters) =>
         Digest(vector) + MasterRecord.Fingerprint(masters);
 
+    /// <summary>
+    /// Отпечаток станции в маяке: вектор отметок, справочник мастеров и
+    /// справочник сервисных бортов. Пустой справочник сервисных бортов отпечаток
+    /// не меняет — сеть без них совместима со станциями прежних выпусков.
+    /// </summary>
+    public static string Digest(
+        IReadOnlyDictionary<string, long> vector,
+        IEnumerable<MasterRecord> masters,
+        IEnumerable<ServiceBoardRecord> serviceBoards) =>
+        Digest(vector, masters) + ServiceBoardRecord.Fingerprint(serviceBoards);
+
     /// <summary>Отпечаток версионного вектора: совпал — обмениваться нечем.</summary>
     public static string Digest(IReadOnlyDictionary<string, long> vector)
     {
@@ -168,6 +179,15 @@ public static class PrecheckSync
             o["masterName"] = record.MasterName;
         }
 
+        // Обычная сверка уходит без полей вида: так её понимает станция,
+        // выпущенная до сервисной проверки.
+        if (PrecheckSignature.NeedsModeFormat(record))
+        {
+            o["mode"] = record.Mode;
+            o["gps"] = record.Gps;
+            o["compass"] = record.Compass;
+        }
+
         if (withOrigin)
         {
             o["originNode"] = record.OriginNode;
@@ -214,6 +234,32 @@ public static class PrecheckSync
             OriginSeq = o["originSeq"] is JsonValue v && v.TryGetValue<long>(out var seq) ? seq : 0,
             MasterId = Str(o, "masterId"),
             MasterName = Str(o, "masterName"),
+            Mode = Str(o, "mode") is { Length: > 0 } mode ? mode : PrecheckModes.Params,
+            Gps = Flag(o, "gps"),
+            Compass = Flag(o, "compass"),
+        };
+    }
+
+    /// <summary>Итог датчика: <c>true</c>/<c>false</c>; нет поля или <c>null</c> — не проверялся.</summary>
+    public static bool? Flag(JsonObject o, string name)
+    {
+        ArgumentNullException.ThrowIfNull(o);
+        return o[name] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+    }
+
+    /// <summary>
+    /// Вид проверки и итоги датчиков согласованы: у сверки параметров итогов
+    /// нет, у сервисной есть оба. ERP отклоняет пачку с сервисной отметкой без
+    /// итога, поэтому такая не принимается уже здесь.
+    /// </summary>
+    public static bool IsModeConsistent(PrecheckRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return record.Mode switch
+        {
+            PrecheckModes.Params => record.Gps is null && record.Compass is null,
+            PrecheckModes.Service => record.Gps is not null && record.Compass is not null,
+            _ => false,
         };
     }
 
@@ -228,6 +274,7 @@ public static class PrecheckSync
         if (record.BoardUid.Length == 0
             || (record.Source != PrecheckSources.Esp32 && record.Source != PrecheckSources.Station)
             || (record.Verdict != PrecheckVerdicts.Pass && record.Verdict != PrecheckVerdicts.Fail)
+            || !IsModeConsistent(record)
             || !record.IsSigned)
         {
             return false;

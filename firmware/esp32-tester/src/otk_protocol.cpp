@@ -164,6 +164,27 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
         }
         resp["params"] = static_cast<uint32_t>(store_->params().size());
         resp["rules"] = static_cast<uint32_t>(store_->rules().size());
+    } else if (cmd == "svc_begin") {
+        // Список сервисных бортов — как эталон: действует только целиком (svc_end).
+        if (!store_->beginServiceList(req["hash"] | "", req["count"] | 0u, error)) {
+            fail(resp, error);
+        }
+    } else if (cmd == "svc_items") {
+        uint32_t received = 0;
+        for (JsonVariant item : req["items"].as<JsonArray>()) {
+            if (!store_->appendServiceUid(item | "", error)) {
+                fail(resp, error);
+                return;
+            }
+            received++;
+        }
+        resp["received"] = received;
+    } else if (cmd == "svc_end") {
+        if (!store_->commitServiceList(error)) {
+            fail(resp, error);
+            return;
+        }
+        resp["count"] = static_cast<uint32_t>(store_->serviceCount());
     } else if (cmd == "name") {
         const String name = req["name"] | "";
         if (name.length() > 32 || name.indexOf('\t') >= 0 || name.indexOf('\n') >= 0) {
@@ -268,6 +289,11 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     resp["ssid"] = store_->ssid();
     resp["queue"] = static_cast<uint32_t>(store_->queueSize());
     precheck_->describe(resp["check"].to<JsonObject>());
+
+    // Есть поле — прошивка умеет сервисную проверку; станция сверяет отпечаток.
+    JsonObject service = resp["service"].to<JsonObject>();
+    service["hash"] = store_->serviceHash();
+    service["count"] = static_cast<uint32_t>(store_->serviceCount());
 
     if (store_->hasReference()) {
         JsonObject ref = resp["reference"].to<JsonObject>();

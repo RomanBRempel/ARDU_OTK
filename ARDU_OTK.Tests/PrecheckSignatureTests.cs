@@ -93,6 +93,111 @@ public sealed class PrecheckSignatureTests
             PrecheckSignature.Canonical(Sample()));
     }
 
+    private static PrecheckRecord ServiceSample() => Sample() with
+    {
+        ReferenceId = string.Empty,
+        ReferenceHash = string.Empty,
+        Verdict = PrecheckVerdicts.Fail,
+        Detail = "[]",
+        Mode = PrecheckModes.Service,
+        Gps = true,
+        Compass = false,
+    };
+
+    /// <summary>
+    /// Формат /3 — контракт с otk_records.cpp: после времени мастер (здесь пустой —
+    /// тестер не закреплён), затем вид проверки и итоги датчиков.
+    /// </summary>
+    [Fact]
+    public void Service_canonical_form_is_fixed()
+    {
+        Assert.Equal(
+            "ardu-otk-precheck/3\n"
+          + "6f9619ff-8b86-d011-b42d-00c04fc964ff\n"
+          + "3A0029000E51333437363834\n"
+          + "esp32\n"
+          + "AA:BB:CC:DD:EE:FF\n"
+          + "\n"
+          + "\n"
+          + "ArduCopter V4.5.7 (abcdef12)\n"
+          + "MatekH743\n"
+          + "fail\n"
+          + "2026-12-14T10:32:05.123Z\n"
+          + "\n"
+          + "\n"
+          + "service\n"
+          + "1\n"
+          + "0\n"
+          + "[]",
+            PrecheckSignature.Canonical(ServiceSample()));
+    }
+
+    [Fact]
+    public void Service_canonical_form_carries_master()
+    {
+        var canonical = PrecheckSignature.Canonical(ServiceSample() with { MasterId = "m-1", MasterName = "Иванов" });
+        Assert.Contains("\n2026-12-14T10:32:05.123Z\nm-1\nИванов\nservice\n1\n0\n[]", canonical, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Params_records_keep_old_formats()
+    {
+        Assert.StartsWith("ardu-otk-precheck/1\n", PrecheckSignature.Canonical(Sample()), StringComparison.Ordinal);
+        Assert.StartsWith(
+            "ardu-otk-precheck/2\n",
+            PrecheckSignature.Canonical(Sample() with { MasterId = "m-1", MasterName = "Иванов" }),
+            StringComparison.Ordinal);
+        Assert.False(PrecheckSignature.NeedsModeFormat(Sample()));
+    }
+
+    [Fact]
+    public void Mode_and_sensor_results_are_signed()
+    {
+        var key = PrecheckSignature.DeriveKey(NetworkSeal.GenerateCode())!;
+        var signed = PrecheckSignature.Sign(ServiceSample(), key);
+
+        Assert.True(PrecheckSignature.Verify(signed, key));
+        Assert.False(PrecheckSignature.Verify(signed with { Compass = true }, key));
+        Assert.False(PrecheckSignature.Verify(signed with { Gps = null }, key));
+        Assert.False(PrecheckSignature.Verify(signed with { Mode = PrecheckModes.Params, Gps = null, Compass = null }, key));
+
+        // Сверку параметров нельзя выдать за сервисную, дописав поля вида.
+        var plain = PrecheckSignature.Sign(Sample(), key);
+        Assert.False(PrecheckSignature.Verify(plain with { Mode = PrecheckModes.Service, Gps = true, Compass = true }, key));
+    }
+
+    [Fact]
+    public void Sync_round_trip_keeps_mode_and_old_records_read_as_params()
+    {
+        var key = PrecheckSignature.DeriveKey(NetworkSeal.GenerateCode())!;
+        var service = PrecheckSignature.Sign(ServiceSample(), key);
+
+        var back = PrecheckSync.ReadRecord(PrecheckSync.ToJson(service, withOrigin: false))!;
+        Assert.Equal(PrecheckModes.Service, back.Mode);
+        Assert.True(back.Gps);
+        Assert.False(back.Compass);
+        Assert.True(PrecheckSync.IsAcceptable(back, key));
+
+        // Обычная сверка уходит без полей вида — как от станции прежнего выпуска.
+        var plain = PrecheckSignature.Sign(Sample(), key);
+        var json = PrecheckSync.ToJson(plain, withOrigin: false);
+        Assert.False(json.ContainsKey("mode"));
+        var plainBack = PrecheckSync.ReadRecord(json)!;
+        Assert.Equal(PrecheckModes.Params, plainBack.Mode);
+        Assert.Null(plainBack.Gps);
+        Assert.True(PrecheckSync.IsAcceptable(plainBack, key));
+    }
+
+    [Fact]
+    public void Inconsistent_mode_is_not_acceptable()
+    {
+        var key = PrecheckSignature.DeriveKey(NetworkSeal.GenerateCode())!;
+
+        Assert.False(PrecheckSync.IsAcceptable(PrecheckSignature.Sign(ServiceSample() with { Gps = null }, key), key));
+        Assert.False(PrecheckSync.IsAcceptable(PrecheckSignature.Sign(Sample() with { Gps = true }, key), key));
+        Assert.False(PrecheckSync.IsAcceptable(PrecheckSignature.Sign(ServiceSample() with { Mode = "other" }, key), key));
+    }
+
     [Fact]
     public void Newline_inside_statement_field_is_refused()
     {

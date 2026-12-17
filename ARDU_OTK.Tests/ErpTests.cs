@@ -64,6 +64,35 @@ public sealed class ErpTests
     }
 
     [Fact]
+    public async Task Prechecks_carry_mode_and_service_sensor_results()
+    {
+        var handler = new FakeHandler((_, _) => Json(HttpStatusCode.OK, """{"station":"Стенд-1","accepted":2,"duplicates":0}"""));
+        var client = new ErpClient(new HttpClient(handler), "https://erp.example", "tok");
+        var at = new DateTimeOffset(2026, 12, 17, 9, 0, 0, TimeSpan.Zero);
+
+        var result = await client.SendPrechecksAsync(
+            [
+                new ErpPrecheck("p-1", "AB", "esp32", "AA:BB", "pass", at, "ref", "hash", null, null, "[]", null, null),
+                new ErpPrecheck("s-1", "CD", "esp32", "AA:BB", "fail", at, null, null, null, null, "[]", null, null,
+                    PrecheckModes.Service, Gps: true, Compass: false),
+            ],
+            CancellationToken.None);
+
+        Assert.True(result.Ok);
+        Assert.Equal("https://erp.example/api/otk/ingest/prechecks", handler.Last!.RequestUri!.ToString());
+        using var doc = JsonDocument.Parse(handler.LastBody!);
+        var items = doc.RootElement.GetProperty("prechecks");
+
+        Assert.Equal("params", items[0].GetProperty("mode").GetString());
+        Assert.False(items[0].TryGetProperty("gps", out _));
+        Assert.False(items[0].TryGetProperty("compass", out _));
+
+        Assert.Equal("service", items[1].GetProperty("mode").GetString());
+        Assert.True(items[1].GetProperty("gps").GetBoolean());
+        Assert.False(items[1].GetProperty("compass").GetBoolean());
+    }
+
+    [Fact]
     public async Task Refusals_and_network_errors_are_results_not_exceptions()
     {
         var unauthorized = new ErpClient(new HttpClient(new FakeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.Unauthorized))), "https://e.x", "t");

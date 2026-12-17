@@ -64,6 +64,7 @@ public sealed partial class TesterPage : Page
         _services.Sync.TestersChanged += OnNetworkTestersChanged;
         _services.Sync.StatusChanged += OnNetworkTestersChanged;
         _services.MastersChanged += OnMastersChanged;
+        _services.ServiceBoardsChanged += OnServiceBoardsChanged;
         _clock.Start();
         _blink.Start();
 
@@ -72,6 +73,7 @@ public sealed partial class TesterPage : Page
         await RefreshPortsAsync();
         await LoadReferencesAsync();
         await LoadMastersAsync();
+        await LoadServiceBoardsAsync();
         await CheckFirmwareReleaseAsync();
     }
 
@@ -101,6 +103,73 @@ public sealed partial class TesterPage : Page
         catch (Exception ex)
         {
             ShowError("Мастера не прочитаны: " + ex.Message);
+        }
+    }
+
+    private void OnServiceBoardsChanged(object? sender, EventArgs e) =>
+        DispatcherQueue.TryEnqueue(async () => await LoadServiceBoardsAsync());
+
+    /// <summary>Список сервисных бортов: только включённые — выведенные из сервиса не показываются.</summary>
+    private async Task LoadServiceBoardsAsync()
+    {
+        try
+        {
+            var boards = await _services.LoadServiceBoardsAsync();
+            var items = boards
+                .Where(static b => b.IsActive)
+                .Select(static b => new ServiceBoardChoice(b))
+                .ToList();
+            ServiceList.ItemsSource = items;
+            ServiceEmptyText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            ServiceList.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var canEdit = _services.Network.CanManageServiceBoards;
+            ServiceAddButton.IsEnabled = canEdit;
+            ServiceRemoveButton.IsEnabled = canEdit && items.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            ShowError("Сервисные борта не прочитаны: " + ex.Message);
+        }
+    }
+
+    private async void OnServiceAddClick(object sender, RoutedEventArgs e)
+    {
+        var uid = ServiceBoardRecord.NormalizeUid(ServiceUidBox.Text);
+        if (uid is null)
+        {
+            ShowError($"UID — hex-знаки, до {ServiceBoardRecord.MaxUidLength}, как его показывает станция у подключённого полётника.");
+            return;
+        }
+
+        try
+        {
+            await _services.SaveServiceBoardAsync(uid, ServiceNoteBox.Text, isActive: true);
+            ServiceUidBox.Text = string.Empty;
+            ServiceNoteBox.Text = string.Empty;
+            ShowInfo(InfoBarSeverity.Success, $"Борт {uid} в сервисе: тестеры проверят у него GPS и компас вместо сверки параметров.");
+        }
+        catch (Exception ex) when (ex is CalibrationStoreException or UnauthorizedAccessException)
+        {
+            ShowError(ex.Message);
+        }
+    }
+
+    private async void OnServiceRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (ServiceList.SelectedItem is not ServiceBoardChoice choice)
+        {
+            ShowInfo(InfoBarSeverity.Informational, "Выберите борт в списке сервисных.");
+            return;
+        }
+
+        try
+        {
+            await _services.SaveServiceBoardAsync(choice.Board.BoardUid, choice.Board.Note, isActive: false);
+            ShowInfo(InfoBarSeverity.Success, $"Борт {choice.Board.BoardUid} выведен из сервиса: дальше он сверяется с эталоном.");
+        }
+        catch (Exception ex) when (ex is CalibrationStoreException or UnauthorizedAccessException)
+        {
+            ShowError(ex.Message);
         }
     }
 
@@ -150,6 +219,7 @@ public sealed partial class TesterPage : Page
         _services.Sync.TestersChanged -= OnNetworkTestersChanged;
         _services.Sync.StatusChanged -= OnNetworkTestersChanged;
         _services.MastersChanged -= OnMastersChanged;
+        _services.ServiceBoardsChanged -= OnServiceBoardsChanged;
         _clock.Stop();
         _blink.Stop();
         _work?.Cancel();
@@ -695,6 +765,16 @@ public sealed partial class TesterPage : Page
     /// <summary>Пункт выбора канала; пустой <see cref="Mode"/> — «не менять».</summary>
     private sealed record TransportChoice(string Caption, string Mode)
     {
+        public override string ToString() => Caption;
+    }
+
+    /// <summary>Строка списка сервисных бортов.</summary>
+    private sealed record ServiceBoardChoice(ServiceBoardRecord Board)
+    {
+        public string Caption => Board.Note.Length > 0
+            ? $"{Board.BoardUid} · {Board.Note}"
+            : Board.BoardUid;
+
         public override string ToString() => Caption;
     }
 
