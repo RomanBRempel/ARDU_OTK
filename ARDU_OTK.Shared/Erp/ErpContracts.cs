@@ -58,6 +58,9 @@ public sealed record ErpRun(
     [property: JsonPropertyName("failed_checks")] IReadOnlyList<ErpFailedCheck> FailedChecks);
 
 /// <summary>Отметка предпроверки.</summary>
+/// <param name="Mode"><c>params</c> — сверка параметров («борт к сдаче»), <c>service</c> — сервисная проверка GPS и компаса.</param>
+/// <param name="Gps">Сервисная проверка: GPS есть. У сверки параметров поля нет.</param>
+/// <param name="Compass">Сервисная проверка: компас есть. У сверки параметров поля нет.</param>
 public sealed record ErpPrecheck(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("board_uid")] string BoardUid,
@@ -71,7 +74,10 @@ public sealed record ErpPrecheck(
     [property: JsonPropertyName("board_type")] string? BoardType,
     [property: JsonPropertyName("detail")] string? Detail,
     [property: JsonPropertyName("master_id")] string? MasterId,
-    [property: JsonPropertyName("master_name")] string? MasterName);
+    [property: JsonPropertyName("master_name")] string? MasterName,
+    [property: JsonPropertyName("mode")] string Mode = "params",
+    [property: JsonPropertyName("gps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Gps = null,
+    [property: JsonPropertyName("compass"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Compass = null);
 
 /// <summary>Слесарь ERP для справочника мастеров.</summary>
 /// <param name="MasterId">Ключ мастера, детерминированный по работнику ERP: повторный импорт правит того же мастера.</param>

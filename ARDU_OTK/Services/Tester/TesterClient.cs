@@ -26,11 +26,18 @@ public sealed record TesterInfo(
     string Name = "",
     TesterCheck? Check = null,
     string MasterId = "",
-    string MasterName = "")
+    string MasterName = "",
+    TesterServiceList? Service = null)
 {
     /// <summary>Как тестер показывать: имя, а без него — MAC.</summary>
     public string DisplayName => Name.Length > 0 ? Name : Mac;
 }
+
+/// <summary>
+/// Список сервисных бортов на тестере: отпечаток (<see cref="ServiceBoardRecord.ListHash"/>)
+/// и число UID. <c>null</c> в <see cref="TesterInfo.Service"/> — прошивка без сервисной проверки.
+/// </summary>
+public sealed record TesterServiceList(string Hash, int Count);
 
 /// <summary>Канал, которым тестер отдаёт отметки.</summary>
 public sealed record TesterTransport(string Mode, string Ssid, string Password)
@@ -78,7 +85,47 @@ public sealed class TesterClient
             Str(r, "name"),
             TesterCheck.Parse(r["check"]),
             r["master"] is JsonObject m ? Str(m, "id") : string.Empty,
-            r["master"] is JsonObject n ? Str(n, "name") : string.Empty);
+            r["master"] is JsonObject n ? Str(n, "name") : string.Empty,
+            r["service"] is JsonObject svc
+                ? new TesterServiceList(Str(svc, "hash"), svc["count"] is JsonValue c && c.TryGetValue<int>(out var count) ? count : 0)
+                : null);
+    }
+
+    /// <summary>
+    /// Загружает список сервисных бортов: тестер, прочитав UID из списка,
+    /// проверяет GPS и компас вместо сверки параметров. Действующим список
+    /// становится только целиком, как эталон.
+    /// </summary>
+    /// <param name="sortedUids">Включённые UID по возрастанию (<see cref="ServiceBoardRecord.ActiveUids"/>).</param>
+    public async Task LoadServiceListAsync(IReadOnlyList<string> sortedUids, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sortedUids);
+        await _link.RequestAsync(
+            new JsonObject
+            {
+                ["cmd"] = "svc_begin",
+                ["hash"] = ServiceBoardRecord.ListHash(sortedUids),
+                ["count"] = sortedUids.Count,
+            },
+            ct: ct).ConfigureAwait(false);
+
+        foreach (var chunk in sortedUids.Chunk(ItemsPerFrame))
+        {
+            var items = new JsonArray();
+            foreach (var uid in chunk)
+            {
+                items.Add(uid);
+            }
+
+            await _link.RequestAsync(new JsonObject { ["cmd"] = "svc_items", ["items"] = items }, ct: ct).ConfigureAwait(false);
+        }
+
+        var end = await _link.RequestAsync(new JsonObject { ["cmd"] = "svc_end" }, ct: ct).ConfigureAwait(false);
+        var stored = end["count"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : -1;
+        if (stored != sortedUids.Count)
+        {
+            throw new TesterException($"Тестер принял {stored} сервисных UID из {sortedUids.Count}.");
+        }
     }
 
     /// <summary>
@@ -267,6 +314,9 @@ public sealed class TesterClient
             {
                 MasterId = Str(o, "masterId"),
                 MasterName = Str(o, "masterName"),
+                Mode = Str(o, "mode") is { Length: > 0 } mode ? mode : PrecheckModes.Params,
+                Gps = PrecheckSync.Flag(o, "gps"),
+                Compass = PrecheckSync.Flag(o, "compass"),
             };
         }
         catch (FormatException ex)

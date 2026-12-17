@@ -154,6 +154,7 @@
 
                 <!--  Настройки относятся к выбранным в списке тестерам — заголовок называет их.  -->
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="12">
                 <Border
                     Padding="16"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
@@ -252,6 +253,65 @@
                             TextWrapping="Wrap" />
                     </StackPanel>
                 </Border>
+
+                <!--
+                    Сервисные борта — общий список сети ОТК, а не настройка выбранного
+                    тестера: он расходится по станциям и доезжает до тестеров сам.
+                -->
+                <Border
+                    Padding="16"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8">
+                    <StackPanel Spacing="10">
+                        <TextBlock
+                            FontWeight="SemiBold"
+                            Style="{StaticResource AppBodyTextStyle}"
+                            Text="Сервисные борта" />
+                        <TextBlock
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            Text="Полётник с UID из этого списка тестер не сверяет с эталоном и ничего в него не пишет: он проверяет, что подключены GPS и компас и от них идут данные. Список общий для сети ОТК и доезжает до тестеров сам. UID остаётся в списке, пока его не выведут из сервиса."
+                            TextWrapping="Wrap" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBox
+                                x:Name="ServiceUidBox"
+                                MinWidth="260"
+                                Header="UID платы"
+                                MaxLength="41"
+                                PlaceholderText="hex, как показывает станция" />
+                            <TextBox
+                                x:Name="ServiceNoteBox"
+                                MinWidth="200"
+                                Header="Пометка"
+                                MaxLength="64"
+                                PlaceholderText="например, замена GPS" />
+                            <Button
+                                x:Name="ServiceAddButton"
+                                VerticalAlignment="Bottom"
+                                Click="OnServiceAddClick"
+                                Content="В сервис" />
+                        </StackPanel>
+
+                        <ListView
+                            x:Name="ServiceList"
+                            MaxHeight="220"
+                            SelectionMode="Single" />
+                        <TextBlock
+                            x:Name="ServiceEmptyText"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            Text="Сервисных бортов нет: все борта сверяются с эталоном." />
+
+                        <Button
+                            x:Name="ServiceRemoveButton"
+                            Click="OnServiceRemoveClick"
+                            Content="Вывести из сервиса" />
+                    </StackPanel>
+                </Border>
+                </StackPanel>
                 </ScrollViewer>
 
                 <!--  Журнал тестера на кабеле: строки, которые он пишет в тот же порт.  -->

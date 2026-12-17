@@ -92,6 +92,17 @@ public sealed partial class MainPage
         var who = record.Source == PrecheckSources.Esp32
             ? (record.MasterName.Length > 0 ? "тестер · " + record.MasterName : "тестер")
             : "станция";
+        // Сервисная проверка параметры не сверяла: ни «годен», ни эталон к ней
+        // не относятся — только итог по GPS и компасу.
+        if (record.IsService)
+        {
+            SetPrecheckText(
+                $"Сервис {(record.IsPass ? "✓" : "✗")} · {DescribeSensors(record)} · {when} · {who}",
+                record.IsPass ? "SystemFillColorSuccessBrush" : "SystemFillColorCautionBrush",
+                DescribePrecheck(record, uid));
+            return;
+        }
+
         var sameReference = _selectedReference is { } reference
             && string.Equals(record.ReferenceHash, reference.ParamHash, StringComparison.Ordinal);
 
@@ -121,7 +132,16 @@ public sealed partial class MainPage
     private static string DescribePrecheck(PrecheckRecord record, string uid)
     {
         var sb = new StringBuilder();
-        sb.Append(record.IsPass ? "Годен" : "Не годен");
+        if (record.IsService)
+        {
+            sb.Append("Сервисная проверка · ").Append(DescribeSensors(record))
+                .Append(" · параметры не сверялись");
+        }
+        else
+        {
+            sb.Append(record.IsPass ? "Годен" : "Не годен");
+        }
+
         sb.Append(" · ").Append(record.CheckedUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture));
         sb.AppendLine();
         sb.Append(record.Source == PrecheckSources.Esp32 ? "Тестер " : "Станция ").AppendLine(record.DeviceId);
@@ -179,6 +199,17 @@ public sealed partial class MainPage
 
         return sb.ToString();
     }
+
+    /// <summary>«GPS ✓ · компас ✗» — итог сервисной проверки.</summary>
+    private static string DescribeSensors(PrecheckRecord record) =>
+        $"GPS {Mark(record.Gps)} · компас {Mark(record.Compass)}";
+
+    private static string Mark(bool? value) => value switch
+    {
+        true => "✓",
+        false => "✗",
+        null => "?",
+    };
 
     private static string DescribeMismatch(PrecheckMismatch m) => m.Kind switch
     {

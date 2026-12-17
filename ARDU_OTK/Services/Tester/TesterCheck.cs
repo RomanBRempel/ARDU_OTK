@@ -34,6 +34,9 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
         "magenta" => new(4, 0, 4, LedBlink.Steady),
         "orange" => new(4, 1, 0, LedBlink.Steady),
         "green" => new(0, 4, 0, LedBlink.Steady),
+        "yellow_fast" => new(4, 4, 0, LedBlink.Fast),
+        "green_slow" => new(0, 4, 0, LedBlink.Slow),
+        "magenta_slow" => new(4, 0, 4, LedBlink.Slow),
         _ => null,
     };
 
@@ -63,7 +66,7 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
         {
             var message = Str(check, "message");
             var phase = Str(check, "phase");
-            bad = phase is "fail" or "error";
+            bad = phase is "fail" or "error" or "service_fail";
             text = phase switch
             {
                 "no_reference" => "эталон не загружен — сверять не с чем",
@@ -77,6 +80,9 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
                 "pass" => "борт совпал с эталоном",
                 "fail" => string.Create(CultureInfo.CurrentCulture, $"расхождений с эталоном: {Int(check, "mismatches")}"),
                 "error" => "проверка не выполнена" + (message.Length > 0 ? ": " + message : string.Empty),
+                "service_wait" => "сервис: ждём данные GPS и компаса" + Sensors(check),
+                "service_pass" => "сервис: GPS и компас есть" + Sensors(check),
+                "service_fail" => "сервис: нет данных" + Sensors(check),
                 _ => "ArduPilot опознан",
             };
         }
@@ -125,8 +131,28 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
         "magenta" => "пурпурный",
         "orange" => "оранжевый",
         "green" => "зелёный",
+        "yellow_fast" => "жёлтый, мигает часто",
+        "green_slow" => "зелёный, мигает",
+        "magenta_slow" => "пурпурный, мигает",
         _ => string.Empty,
     };
+
+    /// <summary>Итоги датчиков сервисной проверки: «· GPS ✓ · компас ✗»; поля нет — пусто.</summary>
+    private static string Sensors(JsonObject check)
+    {
+        var text = string.Empty;
+        if (check["gps"] is JsonValue g && g.TryGetValue<bool>(out var gps))
+        {
+            text += " · GPS " + (gps ? "✓" : "✗");
+        }
+
+        if (check["compass"] is JsonValue c && c.TryGetValue<bool>(out var compass))
+        {
+            text += " · компас " + (compass ? "✓" : "✗");
+        }
+
+        return text;
+    }
 
     private static string Str(JsonObject o, string name) =>
         o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : string.Empty;

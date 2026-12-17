@@ -40,7 +40,9 @@ public sealed record NetworkTester(
     DateTimeOffset LastSeenUtc,
     ARDU_OTK.Services.Tester.TesterCheck? Check = null,
     string MasterId = "",
-    string MasterName = "")
+    string MasterName = "",
+    string? ServiceHash = null,
+    int? ServiceCount = null)
 {
     /// <summary>Тестер пропал из сети: не слышно втрое дольше такта его сигналов.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(35);
@@ -125,6 +127,9 @@ public sealed class StationSyncService : IAsyncDisposable
     /// <summary>Справочник мастеров пополнился с соседней станции. Приходит из фонового потока.</summary>
     public event EventHandler? MastersChanged;
 
+    /// <summary>Справочник сервисных бортов пополнился с соседней станции. Приходит из фонового потока.</summary>
+    public event EventHandler? ServiceBoardsChanged;
+
     public event EventHandler? StatusChanged;
 
     public SyncState State => _state;
@@ -192,7 +197,8 @@ public sealed class StationSyncService : IAsyncDisposable
                 {
                     _digest = PrecheckSync.Digest(
                         await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false),
-                        await _store.ListMastersAsync(ct).ConfigureAwait(false));
+                        await _store.ListMastersAsync(ct).ConfigureAwait(false),
+                        (await _store.ListServiceBoardsAsync(ct).ConfigureAwait(false)).Where(static b => b.IsSigned));
                     await SendBeaconAsync(session, null, reply: false).ConfigureAwait(false);
                     ScheduleSyncs(session);
                 }
@@ -492,7 +498,10 @@ public sealed class StationSyncService : IAsyncDisposable
             DateTimeOffset.UtcNow,
             ARDU_OTK.Services.Tester.TesterCheck.Parse(message["check"]),
             Str(message, "masterId"),
-            Str(message, "masterName"));
+            Str(message, "masterName"),
+            // Прошивка без сервисной проверки поля не шлёт: null — список ей не нужен.
+            message["svc"] is JsonValue svc && svc.TryGetValue<string>(out var svcHash) ? svcHash : null,
+            message["svcCount"] is JsonValue svcCount && svcCount.TryGetValue<int>(out var serviceCount) ? serviceCount : null);
 
         var changed = true;
         _testers.AddOrUpdate(
@@ -579,6 +588,40 @@ public sealed class StationSyncService : IAsyncDisposable
         return array;
     }
 
+    /// <summary>Справочник сервисных бортов для соседа — целиком, как мастера.</summary>
+    private async Task<JsonArray> ServiceBoardsJsonAsync(CancellationToken ct)
+    {
+        var array = new JsonArray();
+        foreach (var board in await _store.ListServiceBoardsAsync(ct).ConfigureAwait(false))
+        {
+            if (board.IsSigned)
+            {
+                array.Add(board.ToJson());
+            }
+        }
+
+        return array;
+    }
+
+    /// <summary>
+    /// Принимает редакции сервисных бортов соседа: подписанные сетью и более
+    /// новые. Станция прежнего выпуска поля не шлёт — принимать нечего.
+    /// </summary>
+    private async Task AcceptServiceBoardsAsync(Session session, JsonArray? boards, CancellationToken ct)
+    {
+        if (boards is null || boards.Count == 0)
+        {
+            return;
+        }
+
+        var incoming = boards.Select(ServiceBoardRecord.FromJson).OfType<ServiceBoardRecord>().ToList();
+        if (await _store.MergeServiceBoardsAsync(incoming, session.Key, ct).ConfigureAwait(false) > 0)
+        {
+            ServiceBoardsChanged?.Invoke(this, EventArgs.Empty);
+            Nudge();
+        }
+    }
+
     /// <summary>Принимает редакции мастеров соседа: подписанные сетью и более новые.</summary>
     private async Task AcceptMastersAsync(Session session, JsonArray? masters, CancellationToken ct)
     {
@@ -615,10 +658,12 @@ public sealed class StationSyncService : IAsyncDisposable
             ["node"] = _node,
             ["vector"] = PrecheckSync.ToJson(mine),
             ["masters"] = await MastersJsonAsync(ct).ConfigureAwait(false),
+            ["serviceBoards"] = await ServiceBoardsJsonAsync(ct).ConfigureAwait(false),
         }, ct).ConfigureAwait(false);
 
         var answer = await line.ReadAsync(ct).ConfigureAwait(false);
         await AcceptMastersAsync(session, answer["masters"] as JsonArray, ct).ConfigureAwait(false);
+        await AcceptServiceBoardsAsync(session, answer["serviceBoards"] as JsonArray, ct).ConfigureAwait(false);
         var theirs = PrecheckSync.ReadVector(answer["vector"]);
         var added = await AcceptReplicatedAsync(session, answer["records"] as JsonArray, ct).ConfigureAwait(false);
         var moreFromThem = answer["more"]?.GetValue<bool>() == true;
@@ -696,6 +741,7 @@ public sealed class StationSyncService : IAsyncDisposable
             {
                 var theirs = PrecheckSync.ReadVector(request["vector"]);
                 await AcceptMastersAsync(session, request["masters"] as JsonArray, ct).ConfigureAwait(false);
+                await AcceptServiceBoardsAsync(session, request["serviceBoards"] as JsonArray, ct).ConfigureAwait(false);
                 var mine = await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false);
                 var (records, more) = await CollectMissingAsync(mine, theirs, ct).ConfigureAwait(false);
                 await line.WriteAsync(new JsonObject
@@ -706,6 +752,7 @@ public sealed class StationSyncService : IAsyncDisposable
                     ["records"] = records,
                     ["more"] = more,
                     ["masters"] = await MastersJsonAsync(ct).ConfigureAwait(false),
+                    ["serviceBoards"] = await ServiceBoardsJsonAsync(ct).ConfigureAwait(false),
                 }, ct).ConfigureAwait(false);
 
                 var incoming = await line.ReadAsync(ct).ConfigureAwait(false);

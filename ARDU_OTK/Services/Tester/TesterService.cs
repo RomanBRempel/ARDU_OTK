@@ -217,9 +217,60 @@ public sealed class TesterService
                     await client.LoadReferenceAsync(compact, progress, c).ConfigureAwait(false);
                 }
 
+                await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
                 return await client.HelloAsync(c).ConfigureAwait(false);
             },
             ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Досылает тестеру список сервисных бортов, если его список отличается от
+    /// списка сети. Для тестера в Wi‑Fi станция делает это сама, увидев в его
+    /// сигнале чужой отпечаток (<see cref="ARDU_OTK.Services.Sync.NetworkTester.ServiceHash"/>).
+    /// </summary>
+    /// <returns><c>true</c> — список отправлен; <c>false</c> — у тестера уже такой.</returns>
+    /// <exception cref="TesterException">Стенд не в сети, протокол не совпал или тестер отказал.</exception>
+    public Task<bool> SyncServiceListAsync(TesterTarget target, CancellationToken ct = default) =>
+        WithClientAsync(
+            target,
+            async (client, c) =>
+            {
+                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                EnsureProtocol(info);
+                return await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
+            },
+            ct);
+
+    /// <summary>Отпечаток списка сервисных бортов, который должен быть у тестеров.</summary>
+    public async Task<(IReadOnlyList<string> Uids, string Hash)> GetServiceListAsync(CancellationToken ct = default)
+    {
+        var uids = ServiceBoardRecord.ActiveUids(await _store.ListServiceBoardsAsync(ct).ConfigureAwait(false));
+        return (uids, ServiceBoardRecord.ListHash(uids));
+    }
+
+    /// <summary>
+    /// 🔴 Список сервисных бортов доезжает до тестера при каждом сеансе с ним, а
+    /// не отдельной кнопкой: тестер со старым списком сверил бы сервисный борт с
+    /// эталоном (или наоборот), и отметка ушла бы в ERP не того вида.
+    /// </summary>
+    private async Task<bool> EnsureServiceListAsync(
+        TesterClient client, TesterInfo info, IProgress<string>? progress, CancellationToken ct)
+    {
+        // Прошивка без сервисной проверки списка не понимает.
+        if (info.Service is null)
+        {
+            return false;
+        }
+
+        var (uids, hash) = await GetServiceListAsync(ct).ConfigureAwait(false);
+        if (info.Service.Hash == hash && info.Service.Count == uids.Count)
+        {
+            return false;
+        }
+
+        progress?.Report("сервисные борта");
+        await client.LoadServiceListAsync(uids, ct).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>
@@ -239,7 +290,9 @@ public sealed class TesterService
             target,
             async (client, c) =>
             {
-                EnsureProtocol(await client.HelloAsync(c).ConfigureAwait(false));
+                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                EnsureProtocol(info);
+                await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
 
                 int accepted = 0, duplicates = 0, rejected = 0;
                 while (await client.NextAsync(c).ConfigureAwait(false) is { } record)
@@ -247,7 +300,7 @@ public sealed class TesterService
                     // 🔴 Отметка с чужой подписью не принимается, но из очереди
                     // тестера всё равно уходит: иначе она навсегда перекрыла бы
                     // все следующие. Тестер с ключом другой сети надо настроить заново.
-                    if (record.Source != PrecheckSources.Esp32 || !PrecheckSignature.Verify(record, key))
+                    if (record.Source != PrecheckSources.Esp32 || !PrecheckSync.IsAcceptable(record, key))
                     {
                         rejected++;
                     }

@@ -28,6 +28,11 @@ struct QueuedRecord {
     String detail;
     String masterId;   // мастер тестера в момент проверки; пусто — не закреплён
     String masterName;
+    // Вид проверки (PrecheckModes на станции): "params" — сверка с эталоном,
+    // "service" — сервисная проверка GPS и компаса без эталона.
+    String mode = "params";
+    int8_t gps = -1;      // итог сервисной проверки: 1 — есть, 0 — нет, -1 — не проверялся
+    int8_t compass = -1;
     uint32_t bootId = 0;
     uint32_t uptimeMs = 0;
     uint64_t unixMs = 0; // 0 — в момент проверки время не было известно
@@ -53,6 +58,17 @@ public:
     bool appendParam(const char *name, const char *bits_hex, String &error);
     bool appendRule(const char *pattern, bool controlled, String &error);
     bool commitReference(String &error);
+
+    // --- Сервисные борта ---
+    // Список UID полётников в сервисе от станции (ServiceBoardRecord.ActiveUids):
+    // такой борт тестер не сверяет с эталоном, а проверяет у него GPS и компас.
+    static constexpr size_t kMaxServiceUids = 512;  // ServiceBoardRecord.MaxActive
+    const String &serviceHash() const { return svc_hash_; }
+    size_t serviceCount() const { return svc_uids_.size(); }
+    bool isServiceUid(const char *uid) const;
+    bool beginServiceList(const char *hash, uint32_t count, String &error);
+    bool appendServiceUid(const char *uid, String &error);
+    bool commitServiceList(String &error);
 
     // --- Ключ и канал ---
     bool hasKey() const { return has_key_; }
@@ -95,12 +111,21 @@ public:
 
 private:
     bool loadReference();
+    void loadServiceList();
     static bool readRecord(File &f, QueuedRecord &rec);
 
     bool has_reference_ = false;
     String ref_id_, ref_hash_, ref_name_, ref_firmware_;
     std::vector<RefParam> params_;
     std::vector<RefRule> rules_;
+
+    String svc_hash_;
+    std::vector<String> svc_uids_;   // по возрастанию, побайтово — поиск двоичный
+    // Незавершённая загрузка списка сервисных бортов.
+    bool svc_upload_ = false;
+    String svc_upload_hash_;
+    uint32_t svc_upload_expected_ = 0;
+    std::vector<String> svc_upload_uids_;
 
     // Незавершённая загрузка эталона.
     File upload_;

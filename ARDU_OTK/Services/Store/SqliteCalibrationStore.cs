@@ -60,8 +60,11 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// пользователи сети (<c>NetworkUser</c>). v8 добавила отметки предпроверки
     /// бортов по UID платы (<c>Precheck</c>). v10 добавила UID платы в прогон
     /// (<c>Run.BoardUid</c>) — связь «UID → номер борта» для выгрузки в ERP.
+    /// v11 добавила сервисную проверку: вид проверки и итоги GPS и компаса в
+    /// отметке (<c>Precheck.Mode</c>, <c>Gps</c>, <c>Compass</c>) и справочник
+    /// сервисных бортов (<c>ServiceBoard</c>).
     /// </remarks>
-    public const int SchemaVersion = 10;
+    public const int SchemaVersion = 11;
 
     // Формат меток времени: UTC, фиксированная ширина. Такой текст сравнивается
     // и сортируется лексикографически ровно как хронологически — на этом держатся
@@ -73,7 +76,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string VerdictAborted = "aborted";
 
     /// <summary>Литерал версии схемы. Обязан совпадать с <see cref="SchemaVersion"/>: PRAGMA не принимает параметр.</summary>
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 10;";
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 11;";
 
     /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
@@ -1757,6 +1760,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             7 => MigrateV7ToV8Sql,
             8 => MigrateV8ToV9Sql,
             9 => MigrateV9ToV10Sql,
+            10 => MigrateV10ToV11Sql,
             _ => throw new CalibrationStoreException(
                 $"Миграция схемы с версии {fromVersion} не реализована в этой сборке. " +
                 "Хранилище оставлено на последней исправной версии."),

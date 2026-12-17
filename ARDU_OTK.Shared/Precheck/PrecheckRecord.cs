@@ -19,6 +19,22 @@ public static class PrecheckVerdicts
 }
 
 /// <summary>
+/// Что проверяли. Без этого измерения любая годная отметка читалась бы как
+/// «борт к сдаче», хотя сервисная проверка параметры не сверяет вовсе.
+/// </summary>
+public static class PrecheckModes
+{
+    /// <summary>Сверка параметров с эталоном — «борт к сдаче».</summary>
+    public const string Params = "params";
+
+    /// <summary>
+    /// Сервисная проверка: к полётнику подключены GPS и компас и от них идут
+    /// данные. Параметры не пишутся и не сверяются; эталона у отметки нет.
+    /// </summary>
+    public const string Service = "service";
+}
+
+/// <summary>
 /// Отметка предпроверки борта: кто, когда, по какому эталону и с каким исходом
 /// сверил плату с данным UID.
 /// </summary>
@@ -78,6 +94,20 @@ public sealed record PrecheckRecord(
 
     /// <summary>ФИО мастера на момент проверки: справочник потом могут поправить. Входит в подпись.</summary>
     public string MasterName { get; init; } = string.Empty;
+
+    /// <summary>
+    /// <see cref="PrecheckModes"/>. Отметки форматов <c>/1</c> и <c>/2</c> — всегда
+    /// сверка параметров. Входит в подпись отметок формата <c>/3</c>.
+    /// </summary>
+    public string Mode { get; init; } = PrecheckModes.Params;
+
+    /// <summary>Сервисная проверка: GPS подключён и шлёт данные; <c>null</c> — не проверялся.</summary>
+    public bool? Gps { get; init; }
+
+    /// <summary>Сервисная проверка: компас подключён и шлёт данные; <c>null</c> — не проверялся.</summary>
+    public bool? Compass { get; init; }
+
+    public bool IsService => Mode == PrecheckModes.Service;
 
     public bool IsPass => Verdict == PrecheckVerdicts.Pass;
 

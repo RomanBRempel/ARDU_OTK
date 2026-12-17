@@ -226,7 +226,10 @@ public sealed partial class SqliteCalibrationStore
                     NullIfEmpty(reader, 10),
                     NullIfEmpty(reader, 12),
                     NullIfEmpty(reader, 16),
-                    NullIfEmpty(reader, 17)));
+                    NullIfEmpty(reader, 17),
+                    reader.GetString(18),
+                    FlagFromDb(reader, 19),
+                    FlagFromDb(reader, 20)));
             }
 
             return (items, last);

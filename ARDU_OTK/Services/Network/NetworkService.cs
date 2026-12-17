@@ -63,6 +63,13 @@ public sealed class NetworkService
     /// <summary>Справочник мастеров ведёт администратор — рядом с пользователями.</summary>
     public bool CanManageMasters => IsAdmin;
 
+    /// <summary>
+    /// Список сервисных бортов ведёт любой вошедший пользователь сети: сервисная
+    /// отметка не выдаёт борт за проверенный к сдаче — в журнале и в ERP она
+    /// своего вида, поэтому обходом сверки параметров не служит.
+    /// </summary>
+    public bool CanManageServiceBoards => Session is not null;
+
     /// <summary>Вход или выход пользователя.</summary>
     public event EventHandler? SessionChanged;
 

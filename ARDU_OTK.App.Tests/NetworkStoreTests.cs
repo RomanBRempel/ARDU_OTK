@@ -200,7 +200,7 @@ public sealed class NetworkStoreTests : IDisposable
         SqliteConnection.ClearAllPools();
 
         // Откатываем базу в форму v6: без NetworkId и NetworkUser, без
-        // предпроверки (v8), мастеров (v9) и UID в прогоне (v10).
+        // предпроверки (v8), мастеров (v9), UID в прогоне (v10) и сервисных бортов (v11).
         var dbPath = AppPaths.ForInstallState(isInstalled: false, Path.Combine(_root, "migrated")).DatabaseFilePath;
         await using (var connection = new SqliteConnection($"Data Source={dbPath}"))
         {
@@ -212,6 +212,7 @@ public sealed class NetworkStoreTests : IDisposable
                 ALTER TABLE Reference DROP COLUMN NetworkId;
                 DROP TABLE Precheck;
                 DROP TABLE Master;
+                DROP TABLE ServiceBoard;
                 ALTER TABLE Run DROP COLUMN BoardUid;
                 PRAGMA user_version = 6;
                 """;

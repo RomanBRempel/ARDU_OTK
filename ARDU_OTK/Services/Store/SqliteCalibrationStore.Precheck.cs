@@ -52,10 +52,22 @@ public sealed partial class SqliteCalibrationStore
             Signature     TEXT    NOT NULL,
             MasterId      TEXT    NOT NULL DEFAULT '',
             MasterName    TEXT    NOT NULL DEFAULT '',
+            Mode          TEXT    NOT NULL DEFAULT 'params' CHECK (Mode IN ('params','service')),
+            Gps           INTEGER,
+            Compass       INTEGER,
             UNIQUE (OriginNode, OriginSeq)
         );
 
         CREATE INDEX IF NOT EXISTS IX_Precheck_Uid ON Precheck(BoardUid, CheckedUtc DESC);
+
+        CREATE TABLE IF NOT EXISTS ServiceBoard (
+            BoardUid   TEXT    PRIMARY KEY,
+            Note       TEXT    NOT NULL,
+            IsActive   INTEGER NOT NULL,
+            ChangedUtc TEXT    NOT NULL,
+            ChangedBy  TEXT    NOT NULL,
+            Signature  TEXT    NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS Master (
             Id         TEXT    PRIMARY KEY,
@@ -66,6 +78,31 @@ public sealed partial class SqliteCalibrationStore
             ChangedBy  TEXT    NOT NULL,
             Signature  TEXT    NOT NULL
         );
+        """;
+
+    /// <summary>
+    /// v10 → v11: сервисная проверка — вид проверки и итоги GPS и компаса в
+    /// отметке, справочник сервисных бортов.
+    /// </summary>
+    /// <remarks>
+    /// Только добавления. Существующие отметки — сверки параметров (так они и
+    /// подписаны), итогов датчиков у них нет. 🔴 Литерал заморожен в форме версии 11.
+    /// </remarks>
+    private const string MigrateV10ToV11Sql = """
+        ALTER TABLE Precheck ADD COLUMN Mode    TEXT NOT NULL DEFAULT 'params' CHECK (Mode IN ('params','service'));
+        ALTER TABLE Precheck ADD COLUMN Gps     INTEGER;
+        ALTER TABLE Precheck ADD COLUMN Compass INTEGER;
+
+        CREATE TABLE IF NOT EXISTS ServiceBoard (
+            BoardUid   TEXT    PRIMARY KEY,
+            Note       TEXT    NOT NULL,
+            IsActive   INTEGER NOT NULL,
+            ChangedUtc TEXT    NOT NULL,
+            ChangedBy  TEXT    NOT NULL,
+            Signature  TEXT    NOT NULL
+        );
+
+        PRAGMA user_version = 11;
         """;
 
     /// <summary>
@@ -128,7 +165,7 @@ public sealed partial class SqliteCalibrationStore
     private const string PrecheckColumns = """
         Id, OriginNode, OriginSeq, BoardUid, Source, DeviceId, ReferenceId, ReferenceHash,
         Firmware, BoardType, Verdict, Detail, CheckedUtc, ReceivedUtc, Signature,
-        MasterId, MasterName
+        MasterId, MasterName, Mode, Gps, Compass
         """;
 
     /// <summary>Ключ этой станции в сети отметок; создаётся при первом обращении.</summary>
@@ -482,7 +519,7 @@ public sealed partial class SqliteCalibrationStore
         INSERT INTO Precheck ({PrecheckColumns})
         VALUES ($id, $node, $seq, $uid, $source, $device, $refId, $refHash,
                 $firmware, $boardType, $verdict, $detail, $checked, $received, $signature,
-                $masterId, $masterName);
+                $masterId, $masterName, $mode, $gps, $compass);
         """,
         ct,
         ("$id", record.Id.ToString("D", CultureInfo.InvariantCulture)),
@@ -501,7 +538,15 @@ public sealed partial class SqliteCalibrationStore
         ("$received", FormatUtc(record.ReceivedUtc)),
         ("$signature", record.Signature),
         ("$masterId", record.MasterId),
-        ("$masterName", record.MasterName));
+        ("$masterName", record.MasterName),
+        ("$mode", record.Mode),
+        ("$gps", FlagToDb(record.Gps)),
+        ("$compass", FlagToDb(record.Compass)));
+
+    private static object FlagToDb(bool? value) => value is null ? DBNull.Value : value.Value ? 1 : 0;
+
+    private static bool? FlagFromDb(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal) != 0;
 
     private static PrecheckRecord ReadPrecheck(SqliteDataReader reader) =>
         new(
@@ -523,5 +568,8 @@ public sealed partial class SqliteCalibrationStore
             ReceivedUtc = ParseUtc(reader.GetString(13)),
             MasterId = reader.GetString(15),
             MasterName = reader.GetString(16),
+            Mode = reader.GetString(17),
+            Gps = FlagFromDb(reader, 18),
+            Compass = FlagFromDb(reader, 19),
         };
 }

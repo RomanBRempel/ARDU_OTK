@@ -45,6 +45,12 @@ public sealed class AppServices
         Tester = new Tester.TesterService(Store, Paths.DataRoot);
         Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
         Sync.MastersChanged += (_, _) => MastersChanged?.Invoke(this, EventArgs.Empty);
+        Sync.ServiceBoardsChanged += (_, _) => ServiceBoardsChanged?.Invoke(this, EventArgs.Empty);
+
+        // Список сервисных бортов доезжает до тестеров в Wi‑Fi сам: при смене
+        // списка и когда тестер в сигнале о себе называет другой отпечаток.
+        ServiceBoardsChanged += (_, _) => PushServiceListsSoon();
+        Sync.TestersChanged += (_, _) => PushServiceListsSoon();
 
         Erp = new ErpExportService(Store);
 
@@ -313,6 +319,119 @@ public sealed class AppServices
     /// <inheritdoc cref="InitializeAsync"/>
     public Task<IReadOnlyList<CalibrationReference>> LoadReferencesAsync() =>
         Task.Run(() => Store.ListReferencesAsync());
+
+    /// <summary>Справочник сервисных бортов изменился: здесь или пришёл с соседней станции.</summary>
+    public event EventHandler? ServiceBoardsChanged;
+
+    public Task<IReadOnlyList<ServiceBoardRecord>> LoadServiceBoardsAsync() =>
+        Task.Run(() => Store.ListServiceBoardsAsync());
+
+    /// <summary>
+    /// Ставит борт в сервис (<paramref name="isActive"/>) или выводит из него.
+    /// Редакция подписывается ключом сети, расходится по станциям и доезжает до тестеров.
+    /// </summary>
+    public async Task<ServiceBoardRecord> SaveServiceBoardAsync(string boardUid, string note, bool isActive, CancellationToken ct = default)
+    {
+        if (!Network.CanManageServiceBoards)
+        {
+            throw new UnauthorizedAccessException("Список сервисных бортов ведёт вошедший пользователь сети.");
+        }
+
+        var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
+        var key = PrecheckSignature.DeriveKey(network.NetworkCode);
+        var saved = await Task.Run(() => Store.SaveServiceBoardAsync(boardUid, note, isActive, key, ct), ct).ConfigureAwait(false);
+        ServiceBoardsChanged?.Invoke(this, EventArgs.Empty);
+        Sync.Nudge();
+        return saved;
+    }
+
+    private readonly SemaphoreSlim _servicePush = new(1, 1);
+    private readonly Dictionary<string, DateTimeOffset> _servicePushAttempts = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Не чаще: тестер, который список не принимает, не дёргается на каждый свой сигнал.</summary>
+    private static readonly TimeSpan ServicePushRetry = TimeSpan.FromSeconds(60);
+
+    private int _servicePushAgain;
+    private int _servicePushRetryScheduled;
+
+    private void PushServiceListsSoon() => _ = Task.Run(PushServiceListsAsync);
+
+    /// <summary>
+    /// Досылает список сервисных бортов тестерам в сети, у которых он другой.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Сигнал тестера вызывает <see cref="ARDU_OTK.Services.Sync.StationSyncService.TestersChanged"/>
+    /// только при перемене его сведений, поэтому на «следующий сигнал» повтор
+    /// не опирается: запрос во время отправки ставит ещё один проход, а тестер,
+    /// оставшийся с другим списком, — отложенный повтор. Ошибки не всплывают:
+    /// это фоновая доставка, экран тестеров показывает итог по отпечатку.
+    /// </remarks>
+    private async Task PushServiceListsAsync()
+    {
+        if (!await _servicePush.WaitAsync(0).ConfigureAwait(false))
+        {
+            Interlocked.Exchange(ref _servicePushAgain, 1);
+            return;
+        }
+
+        var pending = false;
+        try
+        {
+            do
+            {
+                Interlocked.Exchange(ref _servicePushAgain, 0);
+                pending = false;
+                var (_, hash) = await Tester.GetServiceListAsync().ConfigureAwait(false);
+                foreach (var tester in Sync.Testers)
+                {
+                    if (!tester.Online || tester.ServiceHash is null || tester.ServiceHash == hash)
+                    {
+                        continue;
+                    }
+
+                    var now = DateTimeOffset.UtcNow;
+                    if (_servicePushAttempts.TryGetValue(tester.Mac, out var last) && now - last < ServicePushRetry)
+                    {
+                        pending = true;
+                        continue;
+                    }
+
+                    _servicePushAttempts[tester.Mac] = now;
+                    try
+                    {
+                        await Tester.SyncServiceListAsync(ARDU_OTK.Services.Tester.TesterTarget.Network(tester.Control, tester.Mac)).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Сигнал тестера ещё не сменил отпечаток — повтор по таймеру.
+                        pending = true;
+                        System.Diagnostics.Debug.WriteLine($"[service list] {tester.Mac}: {ex.Message}");
+                    }
+                }
+            }
+            while (Volatile.Read(ref _servicePushAgain) == 1);
+        }
+        catch (Exception ex)
+        {
+            pending = true;
+            System.Diagnostics.Debug.WriteLine($"[service list] {ex.Message}");
+        }
+        finally
+        {
+            _servicePush.Release();
+        }
+
+        if (pending && Interlocked.Exchange(ref _servicePushRetryScheduled, 1) == 0)
+        {
+            _ = Task.Delay(ServicePushRetry).ContinueWith(
+                _ =>
+                {
+                    Interlocked.Exchange(ref _servicePushRetryScheduled, 0);
+                    PushServiceListsSoon();
+                },
+                TaskScheduler.Default);
+        }
+    }
 
     /// <summary>Справочник мастеров изменился: здесь или пришёл с соседней станции.</summary>
     public event EventHandler? MastersChanged;
