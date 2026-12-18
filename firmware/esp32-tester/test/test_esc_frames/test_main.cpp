@@ -6,6 +6,7 @@
 #include <unity.h>
 
 #include "esc_frames.h"
+#include "esc_slots.h"
 
 void setUp() {}
 void tearDown() {}
@@ -320,6 +321,162 @@ void test_legacy_address_and_version() {
     TEST_ASSERT_FALSE(esc::parseVersion("", major, minor));
 }
 
+// --- MSP_STATUS и число слотов ----------------------------------------------
+
+void test_msp_status_armed_flag() {
+    // cycleTime 125, i2c 0, sensors 0x23, flightModeFlags: бит 0 (ARM).
+    uint8_t st[11] = {125, 0, 0, 0, 0x23, 0, 0x01, 0, 0, 0, 0};
+    bool armed = false;
+    TEST_ASSERT_TRUE(esc::mspStatusArmed(st, sizeof(st), armed));
+    TEST_ASSERT_TRUE(armed);
+    st[6] = 0x06;   // другие режимы, не ARM
+    TEST_ASSERT_TRUE(esc::mspStatusArmed(st, sizeof(st), armed));
+    TEST_ASSERT_FALSE(armed);
+    TEST_ASSERT_FALSE(esc::mspStatusArmed(st, 9, armed));
+}
+
+void test_passthrough_slots_capped() {
+    const uint8_t four[] = {4}, twelve[] = {12};
+    TEST_ASSERT_EQUAL_UINT8(4, esc::passthroughSlots(four, 1, 8));
+    TEST_ASSERT_EQUAL_UINT8(8, esc::passthroughSlots(twelve, 1, 8));
+    TEST_ASSERT_EQUAL_UINT8(0, esc::passthroughSlots(four, 0, 8));
+}
+
+// --- Слоты стенда (п. 3б задания, сценарии) ----------------------------------
+
+namespace {
+// Как в config.h: пропал на 2 с и 2 опроса, отсрочка на перезапуск 4 с.
+esc::SlotTracker makeSlots(uint8_t n) {
+    esc::SlotTracker t(2000, 4000, 2);
+    t.reset(n, 0);
+    return t;
+}
+} // namespace
+
+void test_slots_sparse_and_glyphs() {
+    // Сценарий 3: слоты 1, 4, 7 заняты, остальные пропускаются без ошибок.
+    esc::SlotTracker t = makeSlots(8);
+    for (uint8_t i = 0; i < 8; ++i) {
+        const bool present = i == 0 || i == 3 || i == 6;
+        TEST_ASSERT_EQUAL(present, t.onScan(i, present, 100));
+    }
+    t.begin(0);
+    t.finish(0, esc::SlotState::PASS, 200);
+    t.finish(3, esc::SlotState::FAIL, 300);
+    t.begin(6);
+    char g[9];
+    t.glyphs(g);
+    TEST_ASSERT_EQUAL_STRING("+--F--~-", g);
+    TEST_ASSERT_EQUAL(esc::SlotsSummary::CHECKING, t.summary());
+    t.finish(6, esc::SlotState::PASS, 400);
+    TEST_ASSERT_EQUAL(esc::SlotsSummary::FAIL, t.summary());
+}
+
+void test_slots_done_held_while_present() {
+    // Проверенный регулятор на месте — повторно не проверяется.
+    esc::SlotTracker t = makeSlots(1);
+    TEST_ASSERT_TRUE(t.onScan(0, true, 0));
+    t.begin(0);
+    t.finish(0, esc::SlotState::PASS, 1000);
+    for (uint32_t now = 2000; now < 20000; now += 1000) {
+        TEST_ASSERT_FALSE(t.onScan(0, true, now));
+    }
+    TEST_ASSERT_EQUAL(esc::SlotsSummary::PASS, t.summary());
+}
+
+void test_slots_reboot_grace_not_gone() {
+    // После DeviceReset регулятор пропадает на перезапуск — это не замена.
+    esc::SlotTracker t = makeSlots(1);
+    t.onScan(0, true, 0);
+    t.finish(0, esc::SlotState::PASS, 1000);
+    TEST_ASSERT_FALSE(t.onScan(0, false, 2000));
+    TEST_ASSERT_FALSE(t.onScan(0, false, 3000));
+    TEST_ASSERT_FALSE(t.onScan(0, false, 4500));   // ещё в отсрочке (4 с от итога)
+    TEST_ASSERT_FALSE(t.onScan(0, true, 5500));    // вернулся в загрузчик
+    TEST_ASSERT_EQUAL(esc::SlotState::PASS, t.state(0));
+}
+
+void test_slots_swap_rechecked() {
+    // Сценарии 4–5: регулятор сняли (2 пропуска, ≥ 2 с) — следующий проверяется заново.
+    esc::SlotTracker t = makeSlots(2);
+    t.onScan(0, true, 0);
+    t.finish(0, esc::SlotState::FAIL, 1000);
+    TEST_ASSERT_FALSE(t.onScan(0, false, 6000));   // первый пропуск
+    TEST_ASSERT_EQUAL(esc::SlotState::FAIL, t.state(0));
+    TEST_ASSERT_FALSE(t.onScan(0, false, 7000));   // второй, но 1 с — мало
+    TEST_ASSERT_EQUAL(esc::SlotState::FAIL, t.state(0));
+    TEST_ASSERT_FALSE(t.onScan(0, false, 8000));   // 2 с с первого пропуска
+    TEST_ASSERT_EQUAL(esc::SlotState::EMPTY, t.state(0));
+    TEST_ASSERT_TRUE(t.onScan(0, true, 9000));     // новый регулятор
+}
+
+void test_slots_single_miss_forgiven() {
+    // Один пропуск (помеха) не сбрасывает итог: счёт пропусков — подряд.
+    esc::SlotTracker t = makeSlots(1);
+    t.onScan(0, true, 0);
+    t.finish(0, esc::SlotState::PASS, 0);
+    t.onScan(0, false, 10000);
+    t.onScan(0, true, 11000);
+    t.onScan(0, false, 12000);
+    t.onScan(0, true, 15000);
+    TEST_ASSERT_EQUAL(esc::SlotState::PASS, t.state(0));
+}
+
+void test_slots_abort_rechecks() {
+    // Сценарий 11: ошибка обмена — отметки нет, слот проверяется при следующем обходе.
+    esc::SlotTracker t = makeSlots(1);
+    TEST_ASSERT_TRUE(t.onScan(0, true, 0));
+    t.begin(0);
+    t.abort(0);
+    TEST_ASSERT_EQUAL(esc::SlotState::EMPTY, t.state(0));
+    TEST_ASSERT_TRUE(t.onScan(0, true, 1000));
+}
+
+void test_slots_waiting_then_checked() {
+    // Эталона нет: регулятор ждёт ('.'); пропал — пусто; появился эталон — проверяется.
+    esc::SlotTracker t = makeSlots(1);
+    TEST_ASSERT_TRUE(t.onScan(0, true, 0));
+    t.markWaiting(0);
+    char g[9];
+    t.glyphs(g);
+    TEST_ASSERT_EQUAL_STRING(".", g);
+    TEST_ASSERT_TRUE(t.onScan(0, true, 1000));     // всё ещё не проверен
+    TEST_ASSERT_FALSE(t.onScan(0, false, 2000));
+    TEST_ASSERT_EQUAL(esc::SlotState::EMPTY, t.state(0));
+}
+
+void test_slots_power_hint() {
+    // Сценарий 6: никто не отвечает 10 с — подсказка; появился — подсказки нет.
+    esc::SlotTracker t = makeSlots(8);
+    for (uint8_t i = 0; i < 8; ++i) t.onScan(i, false, 5000);
+    TEST_ASSERT_FALSE(t.allEmptyFor(9999, 10000));
+    TEST_ASSERT_TRUE(t.allEmptyFor(10000, 10000));
+    t.onScan(2, true, 11000);   // сценарий 7: питание подали
+    t.begin(2);
+    TEST_ASSERT_FALSE(t.allEmptyFor(30000, 10000));
+    t.finish(2, esc::SlotState::PASS, 12000);
+    t.onScan(2, false, 20000);
+    t.onScan(2, false, 22000);  // снят
+    TEST_ASSERT_EQUAL(esc::SlotState::EMPTY, t.state(2));
+    TEST_ASSERT_FALSE(t.allEmptyFor(31999, 10000));
+    TEST_ASSERT_TRUE(t.allEmptyFor(32000, 10000));
+}
+
+void test_slots_reset_on_channel_loss() {
+    // Сценарий 12: USB отключили — все слоты пусты, незавершённые без итога.
+    esc::SlotTracker t = makeSlots(8);
+    t.onScan(0, true, 0);
+    t.finish(0, esc::SlotState::PASS, 0);
+    t.begin(1);
+    t.reset(0, 100);
+    TEST_ASSERT_EQUAL_UINT8(0, t.count());
+    TEST_ASSERT_EQUAL(esc::SlotsSummary::WAIT, t.summary());
+    t.reset(4, 200);
+    char g[9];
+    t.glyphs(g);
+    TEST_ASSERT_EQUAL_STRING("----", g);
+}
+
 int main(int, char **) {
     UNITY_BEGIN();
     RUN_TEST(test_crc_xmodem_check_vector);
@@ -345,5 +502,16 @@ int main(int, char **) {
     RUN_TEST(test_echo_filter_mismatch);
     RUN_TEST(test_field_labels);
     RUN_TEST(test_legacy_address_and_version);
+    RUN_TEST(test_msp_status_armed_flag);
+    RUN_TEST(test_passthrough_slots_capped);
+    RUN_TEST(test_slots_sparse_and_glyphs);
+    RUN_TEST(test_slots_done_held_while_present);
+    RUN_TEST(test_slots_reboot_grace_not_gone);
+    RUN_TEST(test_slots_swap_rechecked);
+    RUN_TEST(test_slots_single_miss_forgiven);
+    RUN_TEST(test_slots_abort_rechecks);
+    RUN_TEST(test_slots_waiting_then_checked);
+    RUN_TEST(test_slots_power_hint);
+    RUN_TEST(test_slots_reset_on_channel_loss);
     return UNITY_END();
 }

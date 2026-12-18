@@ -824,8 +824,10 @@ const char *phaseName(PrecheckPhase phase) {
 } // namespace
 
 LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre) {
-    // Режим ESC: полётник тут ни при чём (его проверка стоит). Синий — работа с
-    // регулятором: медленно — ждём, часто — идёт; итог — общими цветами.
+    // Режим ESC: полётник тут ни при чём (его проверка стоит). Сигнал — сводка
+    // по слотам стенда: синий часто — какой-то слот проверяется; синий медленно —
+    // все пусты, ждём; итог — общими цветами: зелёный — все проверенные годны,
+    // пурпурный — среди них есть не годный.
     switch (pre.phase) {
         case PrecheckPhase::ESC_CONNECT:
         case PrecheckPhase::ESC_WAIT:  return {"blue_slow", 0, 0, 4, LedBlink::SLOW};
@@ -878,6 +880,12 @@ void Precheck::describe(JsonObject out) const {
         out["phase"] = phaseName(view_.phase);
         if (view_.esc_via[0] != '\0') out["via"] = view_.esc_via;
         if (view_.esc_fw[0] != '\0') out["escFw"] = view_.esc_fw;
+        // Слоты стенда: знак на слот (+ годен, F не годен, ~ идёт, . ждёт,
+        // S образец, - пусто) и отметки с входа в режим. fixed/mismatches —
+        // последней отметки.
+        if (view_.esc_slots[0] != '\0') out["slots"] = view_.esc_slots;
+        out["ok"] = view_.esc_ok;
+        out["failed"] = view_.esc_failed;
         if (view_.phase == PrecheckPhase::ESC_PASS || view_.phase == PrecheckPhase::ESC_FAIL) {
             out["fixed"] = view_.fixed;
             out["mismatches"] = view_.mismatches;

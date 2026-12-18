@@ -92,9 +92,10 @@
 #define SERVICE_STREAM_INTERVAL_US 200000
 
 // --- Регуляторы AM32 (режим ESC) ---
-// Мотор стенда, на выходе которого стоит регулятор: индекс в 4-way, с нуля
-// (мотор 1 = 0). Настройка стенда, не эталона.
-#define ESC_STAND_MOTOR 0
+// Слотов стенда — не больше стольких выходов моторов сервисного полётника.
+// Сколько их на самом деле, тестер берёт из ответа MSP_SET_PASSTHROUGH (число
+// моторов в микшере Betaflight / бит в SERVO_BLH_MASK ArduPilot), не из настройки.
+#define ESC_MAX_SLOTS 8
 
 // Прямое подключение сигнального провода регулятора (без полётника), разъём «ESC».
 // GPIO 7: свободен на ESP32-S3-DevKitC-1 (не strapping, не USB 19/20, не UART0
@@ -114,17 +115,24 @@
 // Пауза перед новой попыткой войти в passthrough после неудачи (мс).
 #define ESC_CONNECT_RETRY_MS 3000
 
-// Опрос регулятора (DeviceInitFlash / BootInit) — раз в ESC_POLL_MS.
+// Обход слотов (DeviceInitFlash / BootInit по очереди) начинается не чаще
+// раза в ESC_POLL_MS.
 #define ESC_POLL_MS 1000
+// Повторов команды обмена с регулятором при ошибке связи (CRC, таймаут).
+#define ESC_IO_TRIES 3
+// Все слоты пусты столько мс — подсказка на OLED «power?».
+#define ESC_POWER_HINT_MS 10000
 // Пауза в обмене 4-way, после которой шлётся InterfaceTestAlive: ArduPilot
 // выходит из passthrough без обмена. Не проверено на стенде.
 #define ESC_KEEPALIVE_MS 500
 
-// Тот же регулятор повторно не проверяется, пока не пропадал с линии ESC_GONE_MS.
+// Проверенный регулятор повторно не проверяется, пока слот не пропустил
+// ESC_GONE_MISSES опросов подряд и с первого пропуска не прошло ESC_GONE_MS.
 // После DeviceReset регулятор перезапускается и сам пропадает на время
 // перезапуска — первые ESC_REBOOT_GRACE_MS отсутствие не считается.
 // Не проверено на стенде.
 #define ESC_GONE_MS 2000
+#define ESC_GONE_MISSES 2
 #define ESC_REBOOT_GRACE_MS 4000
 
 // Сколько тестер ждёт регулятор по команде esc_read (у станции срок 20 с).

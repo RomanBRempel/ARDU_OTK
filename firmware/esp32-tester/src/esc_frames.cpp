@@ -54,6 +54,23 @@ size_t mspRequest(uint8_t cmd, const uint8_t *data, uint8_t len, uint8_t *out, s
     return total;
 }
 
+bool mspStatusArmed(const uint8_t *data, size_t len, bool &armed) {
+    if (data == nullptr || len < 10) {
+        return false;
+    }
+    const uint32_t flags = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
+                           (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
+    armed = (flags & 1u) != 0;
+    return true;
+}
+
+uint8_t passthroughSlots(const uint8_t *data, size_t len, uint8_t max_slots) {
+    if (data == nullptr || len < 1) {
+        return 0;
+    }
+    return data[0] > max_slots ? max_slots : data[0];
+}
+
 void MspParser::reset() {
     st_ = St::IDLE;
     error_ = false;

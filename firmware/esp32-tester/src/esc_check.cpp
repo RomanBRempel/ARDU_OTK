@@ -29,6 +29,11 @@ String devinfoText(const uint8_t devinfo[4]) {
     esc::toHex(devinfo, 4, hex);
     return String(hex);
 }
+
+void copyText(char *dst, size_t cap, const char *src) {
+    strncpy(dst, src, cap - 1);
+    dst[cap - 1] = '\0';
+}
 } // namespace
 
 void EscCheck::begin(OtkStore &store, UsbCdcHost &usb, PrecheckView &view) {
@@ -41,60 +46,127 @@ void EscCheck::begin(OtkStore &store, UsbCdcHost &usb, PrecheckView &view) {
 void EscCheck::start() {
     active_ = true;
     open_failed_ms_ = 0;
-    last_poll_ms_ = 0;
     no_reply_ = 0;
-    checked_ = false;
-    absent_since_ms_ = 0;
-    error_count_ = 0;
-    setPhase(PrecheckPhase::ESC_CONNECT, "");
+    ok_count_ = 0;
+    fail_count_ = 0;
+    slot_note_ = String();
+    slots_.reset(0, millis());
+    channel_phase_ = PrecheckPhase::ESC_CONNECT;
+    channel_message_ = String();
+    publish();
 }
 
 void EscCheck::stop() {
-    closeLink();
+    closeLink(millis());
     active_ = false;
     if (read_pending_) {
         finishRead(false, "режим ESC выключен во время чтения");
     }
 }
 
-void EscCheck::closeLink() {
+void EscCheck::closeLink(uint32_t now) {
     if (link_ != nullptr) {
         link_->close();
         link_ = nullptr;
     }
+    // Незавершённые слоты отметок не получают; с новым каналом — всё заново.
+    slots_.reset(0, now);
 }
 
-void EscCheck::setPhase(PrecheckPhase phase, const char *message) {
+void EscCheck::setChannelState(PrecheckPhase phase, const char *message) {
+    channel_phase_ = phase;
+    channel_message_ = message ? message : "";
+    publish();
+}
+
+bool EscCheck::hasReference() const {
     otk::Guard guard;
-    const char *via = link_ ? link_->via() : "";
-    if (message == nullptr) {
-        message = "";
+    return store_->hasEscReference();
+}
+
+void EscCheck::publish(const char *work) {
+    const uint32_t now = millis();
+    const bool has_ref = hasReference();
+
+    PrecheckPhase phase;
+    String message;
+    if (link_ == nullptr) {
+        phase = channel_phase_;
+        message = channel_message_;
+    } else if (!has_ref) {
+        // Эталон без раздела регулятора — сверять не с чем (esc_read при этом работает).
+        phase = PrecheckPhase::ESC_ERROR;
+        message = "no ESC reference";
+    } else {
+        switch (slots_.summary()) {
+            case esc::SlotsSummary::CHECKING: phase = PrecheckPhase::ESC_CHECK; break;
+            case esc::SlotsSummary::FAIL:     phase = PrecheckPhase::ESC_FAIL; break;
+            case esc::SlotsSummary::PASS:     phase = PrecheckPhase::ESC_PASS; break;
+            case esc::SlotsSummary::WAIT:
+            default:                          phase = PrecheckPhase::ESC_WAIT; break;
+        }
+        if (work != nullptr && work[0] != '\0') {
+            message = work;
+        } else if (slot_note_.length() > 0) {
+            message = slot_note_;
+        } else if (slots_.allEmptyFor(now, ESC_POWER_HINT_MS)) {
+            // Регуляторы подключены, но не отвечают — чаще всего нет силового питания.
+            message = "power?";
+        }
     }
-    // То же состояние не перерисовывается: опрос идёт раз в секунду.
-    if (view_->phase == phase && strncmp(view_->message, message, sizeof(view_->message) - 1) == 0 &&
-        strcmp(view_->esc_via, via) == 0) {
+
+    char glyphs[esc::SlotTracker::kMaxSlots + 1];
+    slots_.glyphs(glyphs);
+    const char *via = link_ ? link_->via() : "";
+
+    otk::Guard guard;
+    // То же состояние не перерисовывается: обход идёт раз в секунду.
+    if (view_->phase == phase && strcmp(view_->message, message.c_str()) == 0 &&
+        strcmp(view_->esc_via, via) == 0 && strcmp(view_->esc_slots, glyphs) == 0 &&
+        view_->esc_ok == ok_count_ && view_->esc_failed == fail_count_) {
         return;
     }
     view_->phase = phase;
-    strncpy(view_->message, message, sizeof(view_->message) - 1);
-    view_->message[sizeof(view_->message) - 1] = '\0';
-    strncpy(view_->esc_via, via, sizeof(view_->esc_via) - 1);
-    view_->esc_via[sizeof(view_->esc_via) - 1] = '\0';
+    copyText(view_->message, sizeof(view_->message), message.c_str());
+    copyText(view_->esc_via, sizeof(view_->esc_via), via);
+    copyText(view_->esc_slots, sizeof(view_->esc_slots), glyphs);
+    view_->esc_ok = ok_count_;
+    view_->esc_failed = fail_count_;
     view_->rev++;
 }
 
-void EscCheck::setWaiting() {
-    bool has_ref;
+bool EscCheck::openLink(EscLink *want, uint32_t now) {
+    if (open_failed_ms_ != 0 && otk::since(now, open_failed_ms_) < ESC_CONNECT_RETRY_MS) {
+        return false;
+    }
+    channel_phase_ = PrecheckPhase::ESC_CONNECT;
+    channel_message_ = String();
+    // Пока идёт вход (до 6 с), OLED показывает канал, к которому подключаемся.
     {
         otk::Guard guard;
-        has_ref = store_->hasEscReference();
+        view_->phase = PrecheckPhase::ESC_CONNECT;
+        view_->message[0] = '\0';
+        copyText(view_->esc_via, sizeof(view_->esc_via), want->via());
+        view_->esc_slots[0] = '\0';
+        view_->rev++;
     }
-    // Эталон без раздела регулятора — сверять не с чем (esc_read при этом работает).
-    if (!has_ref) {
-        setPhase(PrecheckPhase::ESC_ERROR, "no ESC reference");
-    } else {
-        setPhase(PrecheckPhase::ESC_WAIT, "");
+    String error;
+    if (!want->open(error)) {
+        Serial.printf("[ESC] %s: %s\n", want->via(), error.c_str());
+        open_failed_ms_ = millis() | 1;
+        setChannelState(PrecheckPhase::ESC_ERROR, error.c_str());
+        return false;
     }
+    link_ = want;
+    open_failed_ms_ = 0;
+    no_reply_ = 0;
+    next_slot_ = 0;
+    scan_started_ms_ = 0;
+    slot_note_ = String();
+    slots_.reset(link_->slots(), millis());
+    Serial.printf("[ESC] %s: %u slot(s)\n", link_->via(), slots_.count());
+    publish();
+    return true;
 }
 
 void EscCheck::step() {
@@ -114,140 +186,117 @@ void EscCheck::step() {
     }
     if (link_ != nullptr && link_ != want) {
         Serial.printf("[ESC] channel %s closed\n", link_->via());
-        closeLink();
+        closeLink(now);
         open_failed_ms_ = 0;
+        setChannelState(PrecheckPhase::ESC_CONNECT, "");
     }
 
     failReadIfDue(now);
 
     if (link_ == nullptr) {
         if (want == nullptr) {
-            setPhase(PrecheckPhase::ESC_CONNECT, us == UsbCdcState::UNSUPPORTED_DEVICE ? "USB: not a FC" : "");
+            setChannelState(PrecheckPhase::ESC_CONNECT, us == UsbCdcState::UNSUPPORTED_DEVICE ? "USB: not a FC" : "");
             return;
         }
-        if (open_failed_ms_ != 0 && otk::since(now, open_failed_ms_) < ESC_CONNECT_RETRY_MS) {
+        if (!openLink(want, now)) {
             return;
         }
-        link_ = want;   // via для OLED уже на время входа
-        setPhase(PrecheckPhase::ESC_CONNECT, "");
-        String error;
-        if (!want->open(error)) {
-            Serial.printf("[ESC] %s: %s\n", want->via(), error.c_str());
-            link_ = nullptr;
-            open_failed_ms_ = millis() | 1;
-            setPhase(PrecheckPhase::ESC_ERROR, error.c_str());
-            return;
-        }
-        open_failed_ms_ = 0;
-        no_reply_ = 0;
-        checked_ = false;
-        absent_since_ms_ = 0;
-        error_count_ = 0;
-        last_poll_ms_ = 0;
-        setWaiting();
     }
 
-    if (last_poll_ms_ != 0 && otk::since(now, last_poll_ms_) < ESC_POLL_MS) {
-        link_->idle(now);
-        return;
+    // Обход начинается не чаще ESC_POLL_MS; между обходами — keepalive.
+    if (next_slot_ == 0) {
+        if (scan_started_ms_ != 0 && otk::since(now, scan_started_ms_) < ESC_POLL_MS) {
+            link_->idle(now);
+            publish();   // подсказка «power?» появляется по времени
+            return;
+        }
+        scan_started_ms_ = now | 1;
     }
-    last_poll_ms_ = now | 1;
+    const uint8_t slot = next_slot_;
+    next_slot_ = static_cast<uint8_t>((next_slot_ + 1) % slots_.count());
+    scanSlot(slot, now);
+    publish();
+}
 
+void EscCheck::scanSlot(uint8_t slot, uint32_t now) {
     uint8_t devinfo[4] = {};
-    const EscIo io = link_->initEsc(devinfo);
+    const EscIo io = link_->initEsc(slot, devinfo);
     if (io == EscIo::NO_REPLY) {
         // Канал молчит: полётник вышел из passthrough (перезагрузка, выход по
         // таймауту) или прямой провод не возвращает эхо. Три раза подряд — заново.
-        if (++no_reply_ >= 3) {
+        if (++no_reply_ >= ESC_IO_TRIES) {
             const bool direct = link_ == &direct_;
             Serial.printf("[ESC] %s channel lost\n", link_->via());
-            closeLink();
+            closeLink(now);
             open_failed_ms_ = millis() | 1;
-            setPhase(PrecheckPhase::ESC_ERROR, direct ? "ESC line: no echo" : "FC left passthrough");
+            setChannelState(PrecheckPhase::ESC_ERROR, direct ? "ESC line: no echo" : "FC left passthrough");
             return;
         }
-        onAbsent(now);
+        slots_.onScan(slot, false, now);
         return;
     }
     no_reply_ = 0;
     if (io == EscIo::NACK) {
-        onAbsent(now);
+        // Слот не ответил: регулятора нет, он без питания или не в загрузчике.
+        slots_.onScan(slot, false, now);
         return;
     }
-    onPresent(devinfo, now);
-}
-
-void EscCheck::onAbsent(uint32_t now) {
-    if (checked_) {
-        // Перезапуск после DeviceReset — не пропажа: регулятор вернётся в загрузчик сам.
-        if (otk::since(now, reset_ms_) < ESC_REBOOT_GRACE_MS) {
-            absent_since_ms_ = 0;
-            return;
-        }
-        if (absent_since_ms_ == 0) {
-            absent_since_ms_ = now | 1;
-        }
-        if (otk::since(now, absent_since_ms_) >= ESC_GONE_MS) {
-            Serial.println("[ESC] ESC gone: next one will be checked");
-            checked_ = false;
-            error_count_ = 0;
-            absent_since_ms_ = 0;
-        }
-    }
-    // Итог прежнего регулятора виден, пока не начнётся следующая проверка.
-    if (view_->phase != PrecheckPhase::ESC_PASS && view_->phase != PrecheckPhase::ESC_FAIL &&
-        view_->phase != PrecheckPhase::ESC_WAIT && !(view_->phase == PrecheckPhase::ESC_ERROR && checked_)) {
-        setWaiting();
-    }
-}
-
-void EscCheck::onPresent(const uint8_t devinfo[4], uint32_t now) {
-    absent_since_ms_ = 0;
+    const bool fresh = slots_.onScan(slot, true, now);
 
     bool read_pending;
-    bool has_ref;
     {
         otk::Guard guard;
         read_pending = read_pending_;
-        has_ref = store_->hasEscReference();
     }
-
-    if (!esc::isAm32(devinfo)) {
-        if (read_pending) {
-            const String error = "на линии не AM32 (devinfo " + devinfoText(devinfo) + ")";
-            finishRead(false, error.c_str());
-        }
-        if (!checked_) {
-            Serial.printf("[ESC] not AM32: devinfo %s\n", devinfoText(devinfo).c_str());
-            setPhase(PrecheckPhase::ESC_ERROR, "ESC is not AM32");
-            checked_ = true;
-            reset_ms_ = now;
-        }
-        return;
-    }
-
     if (read_pending) {
-        doRead(devinfo);
+        if (!esc::isAm32(devinfo)) {
+            Serial.printf("[ESC] slot %u: not AM32 for esc_read (devinfo %s)\n", slot + 1,
+                          devinfoText(devinfo).c_str());
+            return;   // другой слот может оказаться AM32; срок — failReadIfDue
+        }
+        doRead(slot, devinfo);
         // Снятый регулятор — образцовый: технолог работает с ним, и сверка не
         // должна переписать его эталоном, пока он на линии.
-        checked_ = true;
-        reset_ms_ = millis();
+        if (fresh) {
+            slots_.finish(slot, esc::SlotState::SAMPLE, millis());
+        }
         return;
     }
-    if (checked_) {
+    if (!fresh) {
         return;
     }
-    if (!has_ref) {
-        setWaiting();
+    if (!hasReference()) {
+        slots_.markWaiting(slot);
         return;
     }
-    runCheck(devinfo);
+    if (!esc::isAm32(devinfo)) {
+        recordNotAm32(slot, devinfo, ("devinfo " + devinfoText(devinfo)).c_str());
+        return;
+    }
+    runCheck(slot, devinfo);
+}
+
+EscIo EscCheck::readTries(uint16_t addr, uint8_t *block) {
+    EscIo io = EscIo::NO_REPLY;
+    for (uint8_t i = 0; i < ESC_IO_TRIES && io == EscIo::NO_REPLY; ++i) {
+        io = link_->read(addr, block, esc::kEepromSize);
+    }
+    return io;
+}
+
+EscIo EscCheck::writeTries(uint16_t addr, const uint8_t *block) {
+    // Повтор записи того же блока безвреден: загрузчик стирает страницу заново.
+    EscIo io = EscIo::NO_REPLY;
+    for (uint8_t i = 0; i < ESC_IO_TRIES && io == EscIo::NO_REPLY; ++i) {
+        io = link_->write(addr, block, esc::kEepromSize);
+    }
+    return io;
 }
 
 EscIo EscCheck::readEeprom(const uint8_t devinfo[4], uint8_t *block, uint16_t &addr) {
     // Загрузчик AM32 ≥ v2 понимает магический адрес 0x0020 = начало EEPROM.
     addr = esc::kEepromMagicAddr;
-    EscIo io = link_->read(addr, block, esc::kEepromSize);
+    EscIo io = readTries(addr, block);
     if (io == EscIo::NO_REPLY || (io == EscIo::OK && plausible(block))) {
         return io;
     }
@@ -257,7 +306,7 @@ EscIo EscCheck::readEeprom(const uint8_t devinfo[4], uint8_t *block, uint16_t &a
         return io;
     }
     uint8_t second[esc::kEepromSize];
-    const EscIo io2 = link_->read(legacy, second, esc::kEepromSize);
+    const EscIo io2 = readTries(legacy, second);
     if (io2 == EscIo::OK && (plausible(second) || io != EscIo::OK)) {
         memcpy(block, second, esc::kEepromSize);
         addr = legacy;
@@ -266,44 +315,49 @@ EscIo EscCheck::readEeprom(const uint8_t devinfo[4], uint8_t *block, uint16_t &a
     return io == EscIo::OK ? io : io2;
 }
 
-void EscCheck::checkError(const char *message) {
-    error_count_++;
-    Serial.printf("[ESC] error: %s (%u)\n", message, error_count_);
-    setPhase(PrecheckPhase::ESC_ERROR, message);
-    // Не вышло трижды — регулятор ждёт замены, а не мучается по кругу.
-    if (error_count_ >= 3) {
-        checked_ = true;
-        reset_ms_ = millis();
-    }
+void EscCheck::slotError(uint8_t slot, const char *what) {
+    // Ошибка обмена посреди слота: отметки нет, слот пуст и проверится при
+    // следующем обходе (если регулятор всё ещё отвечает).
+    char note[24];
+    snprintf(note, sizeof(note), "%u: %s", slot + 1, what);
+    slot_note_ = note;
+    slots_.abort(slot);
+    Serial.printf("[ESC] slot %u: %s\n", slot + 1, what);
 }
 
-void EscCheck::runCheck(const uint8_t devinfo[4]) {
-    setPhase(PrecheckPhase::ESC_CHECK, "read");
+void EscCheck::runCheck(uint8_t slot, const uint8_t devinfo[4]) {
+    char work[16];
+    slots_.begin(slot);
+    snprintf(work, sizeof(work), "%u read", slot + 1);
+    publish(work);
 
     uint8_t block[esc::kEepromSize];
     uint16_t addr = 0;
     if (readEeprom(devinfo, block, addr) != EscIo::OK) {
-        checkError("ESC read failed");
+        slotError(slot, "read failed");
+        return;
+    }
+    // Ответ есть, но это не EEPROM AM32 (стёртая страница, чужой загрузчик).
+    if (!plausible(block)) {
+        recordNotAm32(slot, devinfo, ("EEPROM v" + String(block[esc::kOffEepromVersion]) + " fw " +
+                                      versionText(block)).c_str());
         return;
     }
 
     // Снимок эталона: дальше обмен без блокировки, а эталон могут заменить.
     std::vector<RefEscField> fields;
-    String ref_fw, ref_id, ref_hash, master_id, master_name;
+    String ref_fw, ref_id, ref_hash;
     {
         otk::Guard guard;
         fields = store_->escFields();
         ref_fw = store_->escFirmware();
         ref_id = store_->refId();
         ref_hash = store_->refHash();
-        master_id = store_->masterId();
-        master_name = store_->masterName();
-        strncpy(view_->esc_fw, versionText(block).c_str(), sizeof(view_->esc_fw) - 1);
-        view_->esc_fw[sizeof(view_->esc_fw) - 1] = '\0';
+        copyText(view_->esc_fw, sizeof(view_->esc_fw), versionText(block).c_str());
     }
 
-    // Версия ниже эталонной — расхождение. Прошивку тестер не меняет, и
-    // настройки в неё не пишет: раскладка EEPROM у старых версий может быть иной.
+    // Версия ниже эталонной — расхождение: прошивку тестер не меняет. Настройки
+    // при этом всё равно сверяются и исправляются (решение 2026-12-18), итог — не годен.
     uint8_t ref_major = 0, ref_minor = 0;
     const bool old_fw = ref_fw.length() > 0 && esc::parseVersion(ref_fw.c_str(), ref_major, ref_minor) &&
                         (block[esc::kOffFwMajor] < ref_major ||
@@ -321,20 +375,18 @@ void EscCheck::runCheck(const uint8_t devinfo[4]) {
 
     // Расхождения — один раз записать блок целиком (прочитанный с подменёнными
     // байтами) и перечитать: в отметку — то, что регулятор принял на самом деле.
+    // Повторная запись в этот слот — только после переподключения регулятора.
     uint8_t after[esc::kEepromSize];
     memcpy(after, block, sizeof(after));
-    if (planned > 0 && !old_fw) {
-        if (!plausible(block)) {
-            checkError("ESC EEPROM blank");
-            return;
-        }
-        setPhase(PrecheckPhase::ESC_CHECK, "write");
-        const EscIo wio = link_->write(addr, target, esc::kEepromSize);
-        Serial.printf("[ESC] write %u fields at 0x%04X: %s\n", static_cast<unsigned>(planned), addr,
-                      wio == EscIo::OK ? "ok" : wio == EscIo::NACK ? "NACK" : "no reply");
+    if (planned > 0) {
+        snprintf(work, sizeof(work), "%u write", slot + 1);
+        publish(work);
+        const EscIo wio = writeTries(addr, target);
+        Serial.printf("[ESC] slot %u: write %u fields at 0x%04X: %s\n", slot + 1, static_cast<unsigned>(planned),
+                      addr, wio == EscIo::OK ? "ok" : wio == EscIo::NACK ? "NACK" : "no reply");
         // Перечитывается при любом исходе записи: что в регуляторе на самом деле.
-        if (link_->read(addr, after, esc::kEepromSize) != EscIo::OK) {
-            checkError("ESC re-read failed");
+        if (readTries(addr, after) != EscIo::OK) {
+            slotError(slot, "re-read failed");
             return;
         }
     }
@@ -381,11 +433,44 @@ void EscCheck::runCheck(const uint8_t devinfo[4]) {
         o["expected"] = nullptr;
         o["actual"] = String(total - (items.size() - 1));
     }
-    String note = "AM32 " + fw + ", исправлено " + String(static_cast<unsigned>(fixed)) + ", via " + link_->via();
+
+    // Регулятор — из загрузчика в прошивку; повторно он проверится, только
+    // пропав из слота (SlotTracker).
+    link_->resetEsc(slot);
+    saveRecord(slot, devinfo, fw, ref_id, ref_hash, detail, fixed, differs);
+}
+
+void EscCheck::recordNotAm32(uint8_t slot, const uint8_t devinfo[4], const char *why) {
+    // Не AM32 (BLHeli_S/32, другой загрузчик): отметка «не годен», запись не
+    // делается, DeviceReset не шлётся — чужая прошивка могла бы не вернуться в
+    // загрузчик, и слот проверялся бы по кругу.
+    Serial.printf("[ESC] slot %u: not AM32 (%s)\n", slot + 1, why);
+    JsonDocument detail;
+    JsonArray items = detail.to<JsonArray>();
+    JsonObject o = items.add<JsonObject>();
+    o["name"] = "ESC.type";
+    o["kind"] = "differs";
+    o["expected"] = "AM32";
+    o["actual"] = why;
+    String ref_id, ref_hash;
+    {
+        otk::Guard guard;
+        ref_id = store_->refId();
+        ref_hash = store_->refHash();
+    }
+    slots_.begin(slot);
+    saveRecord(slot, devinfo, String(), ref_id, ref_hash, detail, 0, 1);
+}
+
+bool EscCheck::saveRecord(uint8_t slot, const uint8_t devinfo[4], const String &fw, const String &ref_id,
+                          const String &ref_hash, JsonDocument &detail, size_t fixed, size_t differs) {
+    String note = "слот " + String(slot + 1) + ", via " + link_->via() + ", " +
+                  (fw.length() ? "AM32 " + fw : String("не AM32")) + ", исправлено " +
+                  String(static_cast<unsigned>(fixed));
     if (link_ == pass_ && pass_->fcUid().length() == 0) {
         note += ", UID полётника не получен";
     }
-    JsonObject o = items.add<JsonObject>();
+    JsonObject o = detail.as<JsonArray>().add<JsonObject>();
     o["name"] = "@esc";
     o["kind"] = "note";
     o["expected"] = nullptr;
@@ -394,27 +479,27 @@ void EscCheck::runCheck(const uint8_t devinfo[4]) {
     QueuedRecord rec;
     rec.id = otk::uuid4();
     rec.boardUid = boardUid();
+    rec.firmware = fw.length() ? "AM32 " + fw : String();
+    rec.boardType = "ESC " + devinfoText(devinfo);
     rec.referenceId = ref_id;
     rec.referenceHash = ref_hash;
-    rec.firmware = "AM32 " + fw;
-    rec.boardType = "ESC " + devinfoText(devinfo);
     rec.verdict = differs == 0 ? "pass" : "fail";
     rec.mode = "esc";
-    rec.masterId = master_id;
-    rec.masterName = master_name;
     serializeJson(detail, rec.detail);
-    rec.bootId = 0;
 
-    // Регулятор — из загрузчика в прошивку; повторно он проверится, только
-    // пропав с линии (onAbsent).
-    link_->resetEsc();
-    reset_ms_ = millis();
-    checked_ = true;
-    error_count_ = 0;
+    const bool pass = differs == 0;
+    slots_.finish(slot, pass ? esc::SlotState::PASS : esc::SlotState::FAIL, millis());
+    if (pass) {
+        ok_count_++;
+    } else {
+        fail_count_++;
+    }
 
     bool saved;
     {
         otk::Guard guard;
+        rec.masterId = store_->masterId();
+        rec.masterName = store_->masterName();
         rec.bootId = store_->bootId();
         rec.uptimeMs = millis();
         uint64_t unix_ms = 0;
@@ -423,11 +508,12 @@ void EscCheck::runCheck(const uint8_t devinfo[4]) {
         view_->fixed = static_cast<uint16_t>(fixed);
         view_->mismatches = static_cast<uint16_t>(differs);
     }
-    setPhase(differs == 0 ? PrecheckPhase::ESC_PASS : PrecheckPhase::ESC_FAIL, saved ? "" : "record not saved");
+    slot_note_ = saved ? String() : String("record not saved");
 
-    Serial.printf("[ESC] %s: %s AM32 %s via %s, fixed %u, differs %u, record %s\n", rec.verdict.c_str(),
-                  rec.boardUid.c_str(), fw.c_str(), link_->via(), static_cast<unsigned>(fixed),
-                  static_cast<unsigned>(differs), rec.id.c_str());
+    Serial.printf("[ESC] slot %u %s: %s %s via %s, fixed %u, differs %u, record %s\n", slot + 1,
+                  rec.verdict.c_str(), rec.boardUid.c_str(), rec.firmware.c_str(), link_->via(),
+                  static_cast<unsigned>(fixed), static_cast<unsigned>(differs), rec.id.c_str());
+    return saved;
 }
 
 String EscCheck::boardUid() const {
@@ -449,14 +535,15 @@ uint32_t EscCheck::requestRead() {
     return read_seq_ + 1;
 }
 
-void EscCheck::doRead(const uint8_t devinfo[4]) {
-    setPhase(PrecheckPhase::ESC_CHECK, "read");
+void EscCheck::doRead(uint8_t slot, const uint8_t devinfo[4]) {
+    char work[16];
+    snprintf(work, sizeof(work), "%u read", slot + 1);
+    publish(work);
     uint8_t block[esc::kEepromSize];
     uint16_t addr = 0;
     const EscIo io = readEeprom(devinfo, block, addr);
     if (io != EscIo::OK) {
         finishRead(false, "EEPROM регулятора не прочитан");
-        setWaiting();
         return;
     }
     char hex[2 * esc::kEepromSize + 1];
@@ -468,13 +555,12 @@ void EscCheck::doRead(const uint8_t devinfo[4]) {
         read_eeprom_version_ = block[esc::kOffEepromVersion];
         read_hex_ = hex;
         read_via_ = link_->via();
-        strncpy(view_->esc_fw, read_fw_.c_str(), sizeof(view_->esc_fw) - 1);
-        view_->esc_fw[sizeof(view_->esc_fw) - 1] = '\0';
+        read_slot_ = slot;
+        copyText(view_->esc_fw, sizeof(view_->esc_fw), read_fw_.c_str());
     }
-    Serial.printf("[ESC] read for station: devinfo %s, AM32 %s, EEPROM at 0x%04X\n", read_devinfo_.c_str(),
-                  read_fw_.c_str(), addr);
+    Serial.printf("[ESC] read for station: slot %u, devinfo %s, AM32 %s, EEPROM at 0x%04X\n", slot + 1,
+                  read_devinfo_.c_str(), read_fw_.c_str(), addr);
     finishRead(true, "");
-    setWaiting();
 }
 
 void EscCheck::finishRead(bool ok, const char *error) {
@@ -495,7 +581,7 @@ void EscCheck::failReadIfDue(uint32_t now) {
         due = read_pending_ && otk::since(now, read_started_ms_) >= ESC_READ_TIMEOUT_MS;
     }
     if (due) {
-        finishRead(false, link_ == nullptr ? "канал до регулятора не открыт" : "регулятор не ответил");
+        finishRead(false, link_ == nullptr ? "канал до регулятора не открыт" : "регулятор AM32 не ответил");
     }
 }
 
@@ -509,5 +595,6 @@ bool EscCheck::readResult(JsonDocument &resp, String &error) const {
     resp["eepromVersion"] = read_eeprom_version_;
     resp["hex"] = read_hex_;
     resp["via"] = read_via_;
+    resp["slot"] = read_slot_ + 1;
     return true;
 }

@@ -31,12 +31,17 @@ public:
     virtual bool open(String &error) = 0;
     virtual void close() = 0;
 
-    /// Опрос регулятора: OK — ответил, devinfo — 4 байта как у DeviceInitFlash.
-    virtual EscIo initEsc(uint8_t devinfo[4]) = 0;
+    /// Слотов на канале: выходов моторов полётника (из ответа MSP_SET_PASSTHROUGH,
+    /// не больше ESC_MAX_SLOTS) или 1 у прямого провода. Действительно после open().
+    virtual uint8_t slots() const = 0;
+
+    /// Опрос регулятора в слоте: OK — ответил, devinfo — 4 байта как у
+    /// DeviceInitFlash. read/write дальше относятся к последнему опрошенному слоту.
+    virtual EscIo initEsc(uint8_t slot, uint8_t devinfo[4]) = 0;
     virtual EscIo read(uint16_t addr, uint8_t *buf, uint16_t len) = 0;
     virtual EscIo write(uint16_t addr, const uint8_t *buf, uint16_t len) = 0;
-    /// Регулятор — из загрузчика в прошивку.
-    virtual void resetEsc() = 0;
+    /// Регулятор в слоте — из загрузчика в прошивку.
+    virtual void resetEsc(uint8_t slot) = 0;
     /// Между обменами: поддержать канал (keepalive), выбросить чужие байты.
     virtual void idle(uint32_t now) { (void)now; }
 
@@ -53,10 +58,11 @@ public:
     const char *via() const override { return "fc"; }
     bool open(String &error) override;
     void close() override;
-    EscIo initEsc(uint8_t devinfo[4]) override;
+    uint8_t slots() const override { return slots_; }
+    EscIo initEsc(uint8_t slot, uint8_t devinfo[4]) override;
     EscIo read(uint16_t addr, uint8_t *buf, uint16_t len) override;
     EscIo write(uint16_t addr, const uint8_t *buf, uint16_t len) override;
-    void resetEsc() override;
+    void resetEsc(uint8_t slot) override;
     void idle(uint32_t now) override;
     const String &fcUid() const override { return uid_; }
     const String &variant() const { return variant_; }
@@ -73,6 +79,7 @@ private:
     uint8_t frame_[esc::k4wMaxFrame];
     String uid_;
     String variant_;
+    uint8_t slots_ = 0;
     bool open_ = false;
     uint32_t last_tx_ms_ = 0;
 };
@@ -82,10 +89,11 @@ public:
     const char *via() const override { return "direct"; }
     bool open(String &error) override;
     void close() override;
-    EscIo initEsc(uint8_t devinfo[4]) override;
+    uint8_t slots() const override { return 1; }
+    EscIo initEsc(uint8_t slot, uint8_t devinfo[4]) override;
     EscIo read(uint16_t addr, uint8_t *buf, uint16_t len) override;
     EscIo write(uint16_t addr, const uint8_t *buf, uint16_t len) override;
-    void resetEsc() override;
+    void resetEsc(uint8_t slot) override;
 
     /// Последний обмен не вернул своё эхо: линия замкнута или не на том пине.
     bool echoBad() const { return echo_bad_; }

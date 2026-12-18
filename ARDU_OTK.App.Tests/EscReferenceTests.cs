@@ -287,6 +287,29 @@ public sealed class EscReferenceTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Esc_stand_slots_and_session_counts_are_named()
+    {
+        var check = TesterCheck.Parse(JsonNode.Parse(
+            """{"mode":"esc","phase":"esc_fail","via":"fc","slots":"+F-~.S--","ok":5,"failed":1,"mismatches":2,"led":"magenta"}"""))!;
+
+        Assert.True(check.Bad);
+        Assert.Contains("слоты 1✓ 2✗ 4… 5 ждёт 6 образец", check.Text, StringComparison.Ordinal);
+        Assert.Contains("годен 5, не годен 1", check.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("3", check.Text.Split("слоты")[1].Split('·')[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Esc_power_hint_when_no_slot_answers()
+    {
+        var check = TesterCheck.Parse(JsonNode.Parse(
+            """{"mode":"esc","phase":"esc_wait","message":"power?","slots":"--------","ok":0,"failed":0,"led":"blue_slow"}"""))!;
+
+        Assert.False(check.Bad);
+        Assert.Contains("питание", check.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("слоты", check.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Esc_read_returns_parsed_block()
     {
         var read = await new TesterClient(new FakeTester(supportsEsc: true)).EscReadAsync();

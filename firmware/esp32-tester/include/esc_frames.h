@@ -28,8 +28,17 @@ uint16_t blCrc16(const uint8_t *data, size_t len, uint16_t crc = 0);
 
 constexpr uint8_t kMspApiVersion = 1;
 constexpr uint8_t kMspFcVariant = 2;
+constexpr uint8_t kMspStatus = 101;
 constexpr uint8_t kMspUid = 160;
 constexpr uint8_t kMspSetPassthrough = 245;
+
+/// Ответ MSP_STATUS: u16 cycleTime, u16 i2cErrors, u16 sensors, u32 flightModeFlags…
+/// Бит 0 флагов — ARM (Betaflight msp.c, ArduPilot AP_MSP_Telem_Backend).
+/// false — ответ короче 10 байт, о взводе судить нельзя.
+bool mspStatusArmed(const uint8_t *data, size_t len, bool &armed);
+
+/// Число регуляторов из ответа MSP_SET_PASSTHROUGH, не больше max_slots.
+uint8_t passthroughSlots(const uint8_t *data, size_t len, uint8_t max_slots);
 
 /// Запрос "$M<" len cmd data xor. 0 — не помещается в out.
 size_t mspRequest(uint8_t cmd, const uint8_t *data, uint8_t len, uint8_t *out, size_t cap);

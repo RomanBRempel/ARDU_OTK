@@ -81,6 +81,7 @@ EscIo EscLinkPassthrough::fourWay(uint8_t cmd, uint16_t addr, const uint8_t *par
 bool EscLinkPassthrough::open(String &error) {
     uid_ = String();
     variant_ = String();
+    slots_ = 0;
     open_ = false;
 
     // ArduPilot принимает MSP, только когда по USB 4 с не было MAVLink от
@@ -99,6 +100,11 @@ bool EscLinkPassthrough::open(String &error) {
             v[4] = '\0';
             variant_ = v;   // "BTFL" — Betaflight, "ARDU" — ArduPilot
             Serial.printf("[ESC] FC variant %s\n", v);
+            // 4-way и раскладку MSP_STATUS тестер знает только у этих двух.
+            if (variant_ != "BTFL" && variant_ != "ARDU") {
+                error = "FC: not BTFL/ARDU";
+                return false;
+            }
         }
         if (variant_.length() > 0) {
             if (uid_.length() == 0 && msp(esc::kMspUid, 300) && msp_.len() >= 12) {
@@ -106,13 +112,21 @@ bool EscLinkPassthrough::open(String &error) {
                 esc::toHex(msp_.data(), 12, hex);
                 uid_ = hex;
             }
+            // Взведённый полётник крутил бы моторы: в passthrough не входить.
+            // Не ответил на MSP_STATUS — не мешает (моторы в passthrough не
+            // управляются). Раскладка флагов на стенде не проверена.
+            bool armed = false;
+            if (msp(esc::kMspStatus, 300) && esc::mspStatusArmed(msp_.data(), msp_.len(), armed) && armed) {
+                error = "FC armed";
+                return false;
+            }
             if (msp(esc::kMspSetPassthrough, 500)) {
-                const uint8_t motors = msp_.len() >= 1 ? msp_.data()[0] : 0;
-                Serial.printf("[ESC] passthrough: %u ESC outputs, FC UID %s\n", motors,
-                              uid_.length() ? uid_.c_str() : "(none)");
-                if (motors <= ESC_STAND_MOTOR) {
-                    // ArduPilot без SERVO_BLH_MASK отдаёт 0 выходов.
-                    error = motors == 0 ? "FC: no ESC outputs" : "FC: no stand motor";
+                slots_ = esc::passthroughSlots(msp_.data(), msp_.len(), ESC_MAX_SLOTS);
+                Serial.printf("[ESC] passthrough: %u ESC outputs (reported %u), FC UID %s\n", slots_,
+                              msp_.len() >= 1 ? msp_.data()[0] : 0, uid_.length() ? uid_.c_str() : "(none)");
+                if (slots_ == 0) {
+                    // ArduPilot без SERVO_BLH_MASK, Betaflight без resource MOTOR.
+                    error = "FC: no ESC outputs";
                     fourWay(esc::k4wInterfaceExit, 0, nullptr, 1, 300);
                     return false;
                 }
@@ -137,8 +151,8 @@ void EscLinkPassthrough::close() {
     open_ = false;
 }
 
-EscIo EscLinkPassthrough::initEsc(uint8_t devinfo[4]) {
-    const uint8_t motor = ESC_STAND_MOTOR;
+EscIo EscLinkPassthrough::initEsc(uint8_t slot, uint8_t devinfo[4]) {
+    const uint8_t motor = slot;   // индекс в 4-way: мотор 1 = 0
     const EscIo io = fourWay(esc::k4wDeviceInitFlash, 0, &motor, 1, 1500);
     if (io != EscIo::OK) {
         return io;
@@ -169,8 +183,8 @@ EscIo EscLinkPassthrough::write(uint16_t addr, const uint8_t *buf, uint16_t len)
     return fourWay(esc::k4wDeviceWrite, addr, buf, len, 3000);
 }
 
-void EscLinkPassthrough::resetEsc() {
-    const uint8_t motor = ESC_STAND_MOTOR;
+void EscLinkPassthrough::resetEsc(uint8_t slot) {
+    const uint8_t motor = slot;
     fourWay(esc::k4wDeviceReset, 0, &motor, 1, 1000);
 }
 
@@ -301,7 +315,8 @@ EscIo EscLinkDirect::setAddress(uint16_t addr) {
     return expectAck(frame_, n, 100);
 }
 
-EscIo EscLinkDirect::initEsc(uint8_t devinfo[4]) {
+EscIo EscLinkDirect::initEsc(uint8_t slot, uint8_t devinfo[4]) {
+    (void)slot;   // на прямом проводе один регулятор
     const int got = exchange(esc::kBlBootInit, esc::kBlBootInitLen, reply_, esc::kBlBootInfoLen, 200);
     if (got < 0) {
         return EscIo::NO_REPLY;   // своё эхо не вернулось: линия замкнута или не тот пин
@@ -365,7 +380,8 @@ EscIo EscLinkDirect::write(uint16_t addr, const uint8_t *buf, uint16_t len) {
     return expectAck(frame_, n, 2000);
 }
 
-void EscLinkDirect::resetEsc() {
+void EscLinkDirect::resetEsc(uint8_t slot) {
+    (void)slot;
     // CMD_RUN: из загрузчика в прошивку; ответа нет.
     const size_t n = esc::blRun(frame_, sizeof(frame_));
     exchange(frame_, n, reply_, 0, 0);
