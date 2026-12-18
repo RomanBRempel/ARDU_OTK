@@ -33,6 +33,7 @@ private:
 
     void cmdHello(JsonDocument &resp);
     bool cmdNext(JsonDocument &req, JsonDocument &resp);
+    bool cmdEscRead(JsonDocument &resp);
     bool cmdFwBegin(JsonDocument &req, JsonDocument &resp);
     bool cmdFwData(JsonDocument &req, JsonDocument &resp);
     bool cmdFwEnd(JsonDocument &resp);

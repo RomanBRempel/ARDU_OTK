@@ -194,6 +194,11 @@
                                 Content="Справочник мастеров…" />
                         </StackPanel>
 
+                        <ComboBox
+                            x:Name="ModeBox"
+                            MinWidth="320"
+                            Header="Режим — выбирается мастеру, обычно слесарем в боте ERP" />
+
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <ComboBox
                                 x:Name="TransportBox"

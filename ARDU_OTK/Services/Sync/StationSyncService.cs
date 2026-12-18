@@ -42,8 +42,11 @@ public sealed record NetworkTester(
     string MasterId = "",
     string MasterName = "",
     string? ServiceHash = null,
-    int? ServiceCount = null)
+    int? ServiceCount = null,
+    string? Mode = null,
+    long ModeSetAtUnixMs = 0)
 {
+    // Mode: режим тестера (TesterModes); null — прошивка без режимов.
     /// <summary>Тестер пропал из сети: не слышно втрое дольше такта его сигналов.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(35);
 
@@ -501,7 +504,10 @@ public sealed class StationSyncService : IAsyncDisposable
             Str(message, "masterName"),
             // Прошивка без сервисной проверки поля не шлёт: null — список ей не нужен.
             message["svc"] is JsonValue svc && svc.TryGetValue<string>(out var svcHash) ? svcHash : null,
-            message["svcCount"] is JsonValue svcCount && svcCount.TryGetValue<int>(out var serviceCount) ? serviceCount : null);
+            message["svcCount"] is JsonValue svcCount && svcCount.TryGetValue<int>(out var serviceCount) ? serviceCount : null,
+            // Режим тестера: нет поля — прошивка без режимов, станция её не переключает.
+            Str(message, "mode") is { Length: > 0 } testerMode ? testerMode : null,
+            message["modeAt"] is JsonValue modeAt && modeAt.TryGetValue<long>(out var modeSetAt) ? modeSetAt : 0);
 
         var changed = true;
         _testers.AddOrUpdate(

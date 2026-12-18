@@ -90,3 +90,42 @@
 // они не пошли (мс), и с каким интервалом их просить (мкс).
 #define SERVICE_STREAM_REQUEST_MS 2000
 #define SERVICE_STREAM_INTERVAL_US 200000
+
+// --- Регуляторы AM32 (режим ESC) ---
+// Мотор стенда, на выходе которого стоит регулятор: индекс в 4-way, с нуля
+// (мотор 1 = 0). Настройка стенда, не эталона.
+#define ESC_STAND_MOTOR 0
+
+// Прямое подключение сигнального провода регулятора (без полётника), разъём «ESC».
+// GPIO 7: свободен на ESP32-S3-DevKitC-1 (не strapping, не USB 19/20, не UART0
+// 43/44, не I2C OLED 8/9, не светодиоды 4/5/6/48, не PSRAM 35–37), выведен на
+// разъём J1 рядом с 4/5/6. Схема: GPIO 7 — 1 кОм — сигнал регулятора, подтяжка
+// 10 кОм к 3,3 В на стороне регулятора; земля общая. Один провод на приём и
+// передачу — см. EscLinkDirect (esc_link.cpp).
+#define ESC_DIRECT_PIN 7
+#define ESC_DIRECT_BAUD 19200
+
+// Вход в passthrough: MSP_SET_PASSTHROUGH повторяется раз в ESC_MSP_RETRY_MS,
+// пока не истечёт ESC_MSP_CONNECT_MS. ArduPilot принимает MSP, только если по USB
+// 4 с не было MAVLink от тестера, — в режиме ESC тестер MAVLink не шлёт.
+// Не проверено на стенде.
+#define ESC_MSP_CONNECT_MS 6000
+#define ESC_MSP_RETRY_MS 1000
+// Пауза перед новой попыткой войти в passthrough после неудачи (мс).
+#define ESC_CONNECT_RETRY_MS 3000
+
+// Опрос регулятора (DeviceInitFlash / BootInit) — раз в ESC_POLL_MS.
+#define ESC_POLL_MS 1000
+// Пауза в обмене 4-way, после которой шлётся InterfaceTestAlive: ArduPilot
+// выходит из passthrough без обмена. Не проверено на стенде.
+#define ESC_KEEPALIVE_MS 500
+
+// Тот же регулятор повторно не проверяется, пока не пропадал с линии ESC_GONE_MS.
+// После DeviceReset регулятор перезапускается и сам пропадает на время
+// перезапуска — первые ESC_REBOOT_GRACE_MS отсутствие не считается.
+// Не проверено на стенде.
+#define ESC_GONE_MS 2000
+#define ESC_REBOOT_GRACE_MS 4000
+
+// Сколько тестер ждёт регулятор по команде esc_read (у станции срок 20 с).
+#define ESC_READ_TIMEOUT_MS 18000

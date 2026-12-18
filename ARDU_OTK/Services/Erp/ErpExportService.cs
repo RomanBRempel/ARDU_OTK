@@ -45,16 +45,25 @@ public sealed class ErpExportService
     internal static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
     private readonly SqliteCalibrationStore _store;
+    private readonly ErpTesterSightings _sightings;
+    private readonly Action? _observeTesters;
     private readonly SemaphoreSlim _wake = new(0);
     private readonly CancellationTokenSource _stop = new();
     private Task? _main;
 
-    public ErpExportService(SqliteCalibrationStore store)
+    /// <param name="sightings">Тестеры, услышанные с прошлого доклада.</param>
+    /// <param name="observeTesters">Перед докладом: отметить в <paramref name="sightings"/> тестеры, слышимые в сети.</param>
+    public ErpExportService(SqliteCalibrationStore store, ErpTesterSightings? sightings = null, Action? observeTesters = null)
     {
         _store = store;
+        _sightings = sightings ?? new ErpTesterSightings();
+        _observeTesters = observeTesters;
     }
 
     public event EventHandler? StatusChanged;
+
+    /// <summary>Из ERP пришёл новый выбор режима тестеров: станция доставляет его тестерам.</summary>
+    public event EventHandler? TesterModesChanged;
 
     public ErpExportState State { get; private set; } = ErpExportState.Disabled;
 
@@ -149,6 +158,34 @@ public sealed class ErpExportService
             }
 
             await _store.SetErpPrecheckCursorAsync(lastRowId, ct).ConfigureAwait(false);
+        }
+
+        // Режимы тестеров, выбранные слесарями в боте. ERP недоступен — режимы
+        // остаются как были: тестеры работают в прежнем.
+        var modes = await client.GetTesterModesAsync(ct).ConfigureAwait(false);
+        if (!modes.Ok)
+        {
+            SetStatus(ErpExportState.Failing, "Режимы тестеров не получены: " + modes.Error);
+            return false;
+        }
+
+        if (await _store.MergeErpTesterModesAsync(modes.Value!, ct).ConfigureAwait(false) > 0)
+        {
+            TesterModesChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        // Что стоит на тестерах: бот пишет слесарю, дошёл ли его выбор.
+        _observeTesters?.Invoke();
+        while (_sightings.Take(ErpProtocol.BatchSize) is { Count: > 0 } testers)
+        {
+            var sent = await client.SendTestersAsync(testers, ct).ConfigureAwait(false);
+            if (!sent.Ok)
+            {
+                SetStatus(ErpExportState.Failing, "Доклад о тестерах не отправлен: " + sent.Error);
+                return false;
+            }
+
+            _sightings.MarkReported(testers);
         }
 
         LastSuccessUtc = DateTimeOffset.UtcNow;

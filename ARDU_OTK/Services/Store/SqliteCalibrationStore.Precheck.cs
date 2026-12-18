@@ -52,13 +52,20 @@ public sealed partial class SqliteCalibrationStore
             Signature     TEXT    NOT NULL,
             MasterId      TEXT    NOT NULL DEFAULT '',
             MasterName    TEXT    NOT NULL DEFAULT '',
-            Mode          TEXT    NOT NULL DEFAULT 'params' CHECK (Mode IN ('params','service')),
+            Mode          TEXT    NOT NULL DEFAULT 'params' CHECK (Mode IN ('params','service','esc')),
             Gps           INTEGER,
             Compass       INTEGER,
             UNIQUE (OriginNode, OriginSeq)
         );
 
         CREATE INDEX IF NOT EXISTS IX_Precheck_Uid ON Precheck(BoardUid, CheckedUtc DESC);
+
+        CREATE TABLE IF NOT EXISTS TesterMode (
+            MasterId TEXT    PRIMARY KEY,
+            Mode     TEXT    NOT NULL CHECK (Mode IN ('fc','esc','gps')),
+            SetUtc   TEXT    NOT NULL,
+            Source   TEXT    NOT NULL CHECK (Source IN ('erp','local'))
+        );
 
         CREATE TABLE IF NOT EXISTS ServiceBoard (
             BoardUid   TEXT    PRIMARY KEY,
@@ -78,6 +85,69 @@ public sealed partial class SqliteCalibrationStore
             ChangedBy  TEXT    NOT NULL,
             Signature  TEXT    NOT NULL
         );
+        """;
+
+    /// <summary>
+    /// v11 → v12: режим тестера — отметки регуляторов (<c>Precheck.Mode = 'esc'</c>)
+    /// и режим, выбранный мастеру (<c>TesterMode</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Ограничение столбца в SQLite не меняется на месте, поэтому <c>Precheck</c>
+    /// перестраивается: те же столбцы в том же порядке, строки переносятся как есть
+    /// вместе с <c>rowid</c> — на нём стоит курсор выгрузки в ERP, и без него
+    /// отметки ушли бы в ERP второй раз или не ушли вовсе. Подписи не затрагиваются:
+    /// значения не меняются.
+    /// </para>
+    /// <para>🔴 Литерал заморожен в форме версии 12.</para>
+    /// </remarks>
+    private const string MigrateV11ToV12Sql = """
+        CREATE TABLE Precheck_v12 (
+            Id            TEXT    PRIMARY KEY,
+            OriginNode    TEXT    NOT NULL,
+            OriginSeq     INTEGER NOT NULL,
+            BoardUid      TEXT    NOT NULL,
+            Source        TEXT    NOT NULL CHECK (Source IN ('esp32','station')),
+            DeviceId      TEXT    NOT NULL,
+            ReferenceId   TEXT    NOT NULL,
+            ReferenceHash TEXT    NOT NULL,
+            Firmware      TEXT    NOT NULL,
+            BoardType     TEXT    NOT NULL,
+            Verdict       TEXT    NOT NULL CHECK (Verdict IN ('pass','fail')),
+            Detail        TEXT    NOT NULL,
+            CheckedUtc    TEXT    NOT NULL,
+            ReceivedUtc   TEXT    NOT NULL,
+            Signature     TEXT    NOT NULL,
+            MasterId      TEXT    NOT NULL DEFAULT '',
+            MasterName    TEXT    NOT NULL DEFAULT '',
+            Mode          TEXT    NOT NULL DEFAULT 'params' CHECK (Mode IN ('params','service','esc')),
+            Gps           INTEGER,
+            Compass       INTEGER,
+            UNIQUE (OriginNode, OriginSeq)
+        );
+
+        INSERT INTO Precheck_v12 (rowid,
+            Id, OriginNode, OriginSeq, BoardUid, Source, DeviceId, ReferenceId, ReferenceHash,
+            Firmware, BoardType, Verdict, Detail, CheckedUtc, ReceivedUtc, Signature,
+            MasterId, MasterName, Mode, Gps, Compass)
+        SELECT rowid,
+            Id, OriginNode, OriginSeq, BoardUid, Source, DeviceId, ReferenceId, ReferenceHash,
+            Firmware, BoardType, Verdict, Detail, CheckedUtc, ReceivedUtc, Signature,
+            MasterId, MasterName, Mode, Gps, Compass
+        FROM Precheck;
+
+        DROP TABLE Precheck;
+        ALTER TABLE Precheck_v12 RENAME TO Precheck;
+        CREATE INDEX IF NOT EXISTS IX_Precheck_Uid ON Precheck(BoardUid, CheckedUtc DESC);
+
+        CREATE TABLE IF NOT EXISTS TesterMode (
+            MasterId TEXT    PRIMARY KEY,
+            Mode     TEXT    NOT NULL CHECK (Mode IN ('fc','esc','gps')),
+            SetUtc   TEXT    NOT NULL,
+            Source   TEXT    NOT NULL CHECK (Source IN ('erp','local'))
+        );
+
+        PRAGMA user_version = 12;
         """;
 
     /// <summary>

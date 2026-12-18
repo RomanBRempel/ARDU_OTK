@@ -5,12 +5,22 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Tester;
 
 /// <summary>Эталон, загруженный в тестер.</summary>
-public sealed record TesterReferenceInfo(string Id, string Hash, string Name, string Firmware, int Params, int Rules);
+/// <param name="Esc">Полей раздела «Регулятор AM32»; 0 — раздела нет или прошивка без регуляторов.</param>
+/// <param name="EscFirmware">Минимальная версия AM32 раздела; пусто — не проверяется.</param>
+public sealed record TesterReferenceInfo(
+    string Id, string Hash, string Name, string Firmware, int Params, int Rules, int Esc = 0, string EscFirmware = "");
+
+/// <summary>Блок настроек регулятора, прочитанный тестером по <c>esc_read</c>.</summary>
+/// <param name="DevInfo">Опознание регулятора загрузчиком, 8 hex.</param>
+/// <param name="Firmware">Версия AM32 <c>"2.18"</c>, как её назвал тестер.</param>
+/// <param name="Via"><c>fc</c> — через сервисный полётник, <c>direct</c> — прямо по сигнальному проводу.</param>
+public sealed record TesterEscRead(string DevInfo, string Firmware, int EepromVersion, Am32EepromImage Image, string Via);
 
 /// <summary>Что тестер сообщил о себе.</summary>
 public sealed record TesterInfo(
@@ -27,8 +37,19 @@ public sealed record TesterInfo(
     TesterCheck? Check = null,
     string MasterId = "",
     string MasterName = "",
-    TesterServiceList? Service = null)
+    TesterServiceList? Service = null,
+    string? Mode = null,
+    long ModeSetAtUnixMs = 0,
+    IReadOnlyList<string>? Features = null)
 {
+    // Features: возможности прошивки из hello; null — прошивка о них не сообщает.
+
+    /// <summary>Прошивка тестера проверяет и настраивает регуляторы AM32.</summary>
+    public bool SupportsEsc => Features?.Contains(TesterFeatures.Esc, StringComparer.Ordinal) == true;
+
+    // Mode: режим тестера (TesterModes); null — прошивка без режимов, её станция не переключает.
+    // ModeSetAtUnixMs: когда режим выбран; 0 — не выбирался или у тестера сменился мастер.
+
     /// <summary>Как тестер показывать: имя, а без него — MAC.</summary>
     public string DisplayName => Name.Length > 0 ? Name : Mac;
 }
@@ -47,9 +68,22 @@ public sealed record TesterTransport(string Mode, string Ssid, string Password)
     public static TesterTransport Wifi(string ssid, string password) => new("wifi", ssid, password);
 }
 
+/// <summary>Возможности прошивки тестера — значения <c>hello.features</c>.</summary>
+public static class TesterFeatures
+{
+    /// <summary>Режим ESC: регуляторы AM32 по разделу эталона, команды <c>ref_esc</c> и <c>esc_read</c>.</summary>
+    public const string Esc = "esc";
+}
+
 /// <summary>Команды протокола тестера поверх кабеля или сети.</summary>
 public sealed class TesterClient
 {
+    /// <summary>
+    /// Ожидание ответа <c>esc_read</c>: тестер входит в загрузчик регулятора
+    /// (через полётник или прямо, с удержанием линии) и читает блок.
+    /// </summary>
+    public static readonly TimeSpan EscReadTimeout = TimeSpan.FromSeconds(20);
+
     /// <summary>Версия протокола, которую понимает станция.</summary>
     public const int ProtocolVersion = 2;
 
@@ -69,7 +103,8 @@ public sealed class TesterClient
         TesterReferenceInfo? reference = r["reference"] is JsonObject o
             ? new TesterReferenceInfo(
                 Str(o, "id"), Str(o, "hash"), Str(o, "name"), Str(o, "firmware"),
-                o["params"]?.GetValue<int>() ?? 0, o["rules"]?.GetValue<int>() ?? 0)
+                o["params"]?.GetValue<int>() ?? 0, o["rules"]?.GetValue<int>() ?? 0,
+                Int(o, "esc"), Str(o, "escFw"))
             : null;
 
         return new TesterInfo(
@@ -88,7 +123,57 @@ public sealed class TesterClient
             r["master"] is JsonObject n ? Str(n, "name") : string.Empty,
             r["service"] is JsonObject svc
                 ? new TesterServiceList(Str(svc, "hash"), svc["count"] is JsonValue c && c.TryGetValue<int>(out var count) ? count : 0)
+                : null,
+            Str(r, "mode") is { Length: > 0 } mode ? mode : null,
+            r["modeSetAt"] is JsonValue at && at.TryGetValue<long>(out var setAt) ? setAt : 0,
+            r["features"] is JsonArray features
+                ? [.. features.OfType<JsonValue>().Select(static f => f.TryGetValue<string>(out var s) ? s : null).OfType<string>()]
                 : null);
+    }
+
+    /// <summary>
+    /// Читает блок настроек регулятора на линии тестера. Отметки не создаёт и в
+    /// регулятор не пишет. Тестер должен быть в режиме ESC.
+    /// </summary>
+    /// <exception cref="TesterException">Тестер отказал (не в режиме ESC, регулятора нет) или ответ не разбирается.</exception>
+    public async Task<TesterEscRead> EscReadAsync(CancellationToken ct = default)
+    {
+        var r = await _link.RequestAsync(new JsonObject { ["cmd"] = "esc_read" }, EscReadTimeout, attempts: 1, ct).ConfigureAwait(false);
+        try
+        {
+            var image = Am32EepromImage.FromHex(Str(r, "hex"));
+            var firmware = Str(r, "fw");
+            return new TesterEscRead(
+                Str(r, "devinfo"),
+                firmware.Length > 0 ? firmware : image.Firmware,
+                r["eepromVersion"] is JsonValue v && v.TryGetValue<int>(out var ev) ? ev : image.EepromVersion,
+                image,
+                Str(r, "via"));
+        }
+        catch (FormatException ex)
+        {
+            throw new TesterException("Тестер прислал блок настроек регулятора, который не удалось разобрать: " + ex.Message, ex);
+        }
+    }
+
+    /// <summary>
+    /// Режим тестера (<see cref="TesterModes"/>) и время его выбора: по времени
+    /// станции решают, чей выбор новее. Идущая проверка дорабатывает в прежнем режиме.
+    /// </summary>
+    public async Task SetModeAsync(string mode, DateTimeOffset setAtUtc, CancellationToken ct = default)
+    {
+        if (!TesterModes.IsKnown(mode))
+        {
+            throw new ArgumentException("Режим тестера — fc, esc или gps.", nameof(mode));
+        }
+
+        var r = await _link.RequestAsync(
+            new JsonObject { ["cmd"] = "mode", ["mode"] = mode, ["setAt"] = setAtUtc.ToUnixTimeMilliseconds() },
+            ct: ct).ConfigureAwait(false);
+        if (Str(r, "mode") != mode)
+        {
+            throw new TesterException($"Тестер не принял режим {TesterModes.Caption(mode)}.");
+        }
     }
 
     /// <summary>
@@ -172,22 +257,37 @@ public sealed class TesterClient
     }
 
     /// <summary>Загружает компактный эталон. Действующим он становится только целиком.</summary>
-    public async Task LoadReferenceAsync(TesterReference reference, IProgress<string>? progress, CancellationToken ct = default)
+    /// <param name="withEsc">
+    /// Слать раздел регулятора. <c>false</c> — прошивка тестера регуляторов не
+    /// знает (<see cref="TesterInfo.SupportsEsc"/>): старая прошивка ответила бы
+    /// на <c>ref_esc</c> «неизвестная команда» и не приняла эталон вовсе.
+    /// </param>
+    public async Task LoadReferenceAsync(
+        TesterReference reference, IProgress<string>? progress, CancellationToken ct = default, bool withEsc = true)
     {
         ArgumentNullException.ThrowIfNull(reference);
 
-        await _link.RequestAsync(
-            new JsonObject
-            {
-                ["cmd"] = "ref_begin",
-                ["id"] = reference.Id,
-                ["hash"] = reference.Hash,
-                ["name"] = reference.Name,
-                ["firmware"] = reference.Firmware,
-                ["params"] = reference.Params.Count,
-                ["rules"] = reference.Rules.Count,
-            },
-            ct: ct).ConfigureAwait(false);
+        var esc = withEsc ? reference.EscFields : [];
+        var begin = new JsonObject
+        {
+            ["cmd"] = "ref_begin",
+            ["id"] = reference.Id,
+            ["hash"] = reference.Hash,
+            ["name"] = reference.Name,
+            ["firmware"] = reference.Firmware,
+            ["params"] = reference.Params.Count,
+            ["rules"] = reference.Rules.Count,
+        };
+
+        // Поля раздела — только тестеру, который их понимает: старой прошивке
+        // они не нужны, а протокол у всех тот же.
+        if (esc.Count > 0)
+        {
+            begin["esc"] = esc.Count;
+            begin["escFw"] = reference.EscFirmware;
+        }
+
+        await _link.RequestAsync(begin, ct: ct).ConfigureAwait(false);
 
         for (var i = 0; i < reference.Params.Count; i += ItemsPerFrame)
         {
@@ -214,7 +314,27 @@ public sealed class TesterClient
             await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_rules", ["items"] = items }, ct: ct).ConfigureAwait(false);
         }
 
-        await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_end" }, TimeSpan.FromSeconds(10), ct: ct).ConfigureAwait(false);
+        for (var i = 0; i < esc.Count; i += ItemsPerFrame)
+        {
+            var items = new JsonArray();
+            foreach (var field in esc.Skip(i).Take(ItemsPerFrame))
+            {
+                items.Add(new JsonArray(field.Offset, (int)field.Value));
+            }
+
+            await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_esc", ["items"] = items }, ct: ct).ConfigureAwait(false);
+        }
+
+        var end = await _link.RequestAsync(new JsonObject { ["cmd"] = "ref_end" }, TimeSpan.FromSeconds(10), ct: ct).ConfigureAwait(false);
+
+        // Тестер сам не применяет эталон с недостачей полей; проверка здесь —
+        // чтобы оператор узнал об этом, а не увидел «загружено».
+        if (esc.Count > 0 && Int(end, "esc") != esc.Count)
+        {
+            throw new TesterException(string.Create(
+                CultureInfo.CurrentCulture,
+                $"Тестер принял {Int(end, "esc")} полей регулятора из {esc.Count}: эталон не применён."));
+        }
     }
 
     /// <summary>Самая старая неподтверждённая отметка; <c>null</c> — очередь пуста.</summary>
@@ -324,6 +444,9 @@ public sealed class TesterClient
             throw new TesterException("Тестер прислал отметку, которую не удалось разобрать: " + ex.Message, ex);
         }
     }
+
+    private static int Int(JsonObject o, string name) =>
+        o[name] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 0;
 
     private static string Str(JsonObject o, string name) =>
         o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : string.Empty;

@@ -16,6 +16,13 @@ struct RefRule {
     bool controlled;
 };
 
+// Контролируемый байт EEPROM регулятора AM32 из раздела «Регулятор» эталона:
+// смещение в EEprom_t (0..191) и значение. Имена полей тестер знает сам (esc_frames.h).
+struct RefEscField {
+    uint8_t offset;
+    uint8_t value;
+};
+
 // Отметка в очереди на выдачу станции. Подписывается в момент выдачи (команда next).
 struct QueuedRecord {
     String id;
@@ -29,7 +36,8 @@ struct QueuedRecord {
     String masterId;   // мастер тестера в момент проверки; пусто — не закреплён
     String masterName;
     // Вид проверки (PrecheckModes на станции): "params" — сверка с эталоном,
-    // "service" — сервисная проверка GPS и компаса без эталона.
+    // "service" — сервисная проверка GPS и компаса без эталона, "esc" —
+    // регулятор AM32 по разделу «Регулятор» эталона.
     String mode = "params";
     int8_t gps = -1;      // итог сервисной проверки: 1 — есть, 0 — нет, -1 — не проверялся
     int8_t compass = -1;
@@ -52,11 +60,22 @@ public:
     const String &refFirmware() const { return ref_firmware_; }
     const std::vector<RefParam> &params() const { return params_; }
     const std::vector<RefRule> &rules() const { return rules_; }
+    /// Раздел «Регулятор AM32»: контролируемые байты EEPROM по возрастанию смещения
+    /// и наименьшая версия AM32 ("2.18"; пусто — версию не проверять).
+    const std::vector<RefEscField> &escFields() const { return esc_fields_; }
+    const String &escFirmware() const { return esc_fw_; }
+    /// Раздел регулятора есть: эталон годится для режима ESC.
+    bool hasEscReference() const { return has_reference_ && (!esc_fields_.empty() || esc_fw_.length() > 0); }
 
+    /// esc — число полей регулятора (0 — раздела нет), esc_fw — "major.minor" или пусто.
     bool beginReference(const char *id, const char *hash, const char *name, const char *firmware,
-                        uint32_t params, uint32_t rules, String &error);
+                        uint32_t params, uint32_t rules, uint32_t esc, const char *esc_fw, String &error);
     bool appendParam(const char *name, const char *bits_hex, String &error);
     bool appendRule(const char *pattern, bool controlled, String &error);
+    /// Поле регулятора. Повтор того же поля с тем же значением (станция повторила
+    /// кадр, ответ потерялся) пропускается. received — сколько полей принято всего.
+    bool appendEscField(int32_t offset, int32_t value, uint32_t &received, String &error);
+    uint32_t escUploaded() const { return upload_esc_; }
     bool commitReference(String &error);
 
     // --- Сервисные борта ---
@@ -91,7 +110,22 @@ public:
     /// Мастер, за которым закреплён тестер; пусто — не закреплён. Вписывается в отметки.
     const String &masterId() const { return master_id_; }
     const String &masterName() const { return master_name_; }
+    /// Смена мастера обнуляет время режима (modeSetAt): режим выбирает мастер, и
+    /// выбор нового мастера должен дойти, даже если сделан раньше выбора прежнего.
     bool setMaster(const char *id, const char *name);
+
+    // --- Режим тестера ---
+    // Что тестер делает с подключённым устройством; выбирает слесарь (бот ERP)
+    // или станция вручную. "fc" — сверка параметров полётника с эталоном (по
+    // умолчанию; UID из списка сервисных — сервисная проверка), "gps" — сервисная
+    // проверка GPS и компаса любого полётника, "esc" — регуляторы AM32.
+    static bool isKnownMode(const char *mode);
+    const String &mode() const { return mode_; }
+    /// Когда режим выбран (UTC, мс); 0 — не выбирался или сменился мастер.
+    /// Станция шлёт режим, только если её выбор новее: иначе две станции с
+    /// разными сведениями перебрасывали бы тестер по кругу.
+    uint64_t modeSetAt() const { return mode_set_at_; }
+    bool setMode(const char *mode, uint64_t set_at);
     const String &wifiPassword() const { return wifi_password_; }
 
     // --- Время ---
@@ -118,6 +152,8 @@ private:
     String ref_id_, ref_hash_, ref_name_, ref_firmware_;
     std::vector<RefParam> params_;
     std::vector<RefRule> rules_;
+    std::vector<RefEscField> esc_fields_;
+    String esc_fw_;
 
     String svc_hash_;
     std::vector<String> svc_uids_;   // по возрастанию, побайтово — поиск двоичный
@@ -131,6 +167,9 @@ private:
     File upload_;
     uint32_t upload_params_expected_ = 0, upload_rules_expected_ = 0;
     uint32_t upload_params_ = 0, upload_rules_ = 0;
+    uint32_t upload_esc_expected_ = 0, upload_esc_ = 0;
+    uint8_t upload_esc_seen_[24] = {};     // битовая маска принятых смещений 0..191
+    uint8_t upload_esc_values_[192] = {};
 
     bool has_key_ = false;
     uint8_t key_[32] = {};
@@ -139,6 +178,8 @@ private:
     String name_;
     String master_id_;
     String master_name_;
+    String mode_ = "fc";
+    uint64_t mode_set_at_ = 0;
     String wifi_password_;
     bool trial_ = false;
 

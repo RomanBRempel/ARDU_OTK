@@ -248,8 +248,8 @@ public static class PrecheckSync
     }
 
     /// <summary>
-    /// Вид проверки и итоги датчиков согласованы: у сверки параметров итогов
-    /// нет, у сервисной есть оба. ERP отклоняет пачку с сервисной отметкой без
+    /// Вид проверки и итоги датчиков согласованы: у сверки параметров и у
+    /// регуляторов итогов датчиков нет, у сервисной есть оба. ERP отклоняет пачку с сервисной отметкой без
     /// итога, поэтому такая не принимается уже здесь.
     /// </summary>
     public static bool IsModeConsistent(PrecheckRecord record)
@@ -259,6 +259,7 @@ public static class PrecheckSync
         {
             PrecheckModes.Params => record.Gps is null && record.Compass is null,
             PrecheckModes.Service => record.Gps is not null && record.Compass is not null,
+            PrecheckModes.Esc => record.Gps is null && record.Compass is null,
             _ => false,
         };
     }

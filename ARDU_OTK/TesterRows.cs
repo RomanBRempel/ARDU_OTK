@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Globalization;
 using ARDU_OTK.Services.Sync;
 using ARDU_OTK.Services.Tester;
+using ARDU_OTK.Shared.Precheck;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -94,6 +95,12 @@ public sealed class TesterRow : INotifyPropertyChanged
 
     public string MasterName => _info?.MasterName ?? _network?.MasterName ?? string.Empty;
 
+    // Свежее из двух, как CurrentCheck: режим могли сменить по сети после опроса по кабелю.
+    private bool NetworkFresher => _network is { Online: true } || _info is null;
+
+    /// <summary>Режим, который тестер сам сообщил (<see cref="TesterModes"/>); <c>null</c> — прошивка без режимов.</summary>
+    public string? Mode => NetworkFresher ? _network?.Mode ?? _info?.Mode : _info?.Mode ?? _network?.Mode;
+
     public string Where
     {
         get
@@ -124,7 +131,7 @@ public sealed class TesterRow : INotifyPropertyChanged
             var service = _info?.Service?.Count ?? _network?.ServiceCount;
             return string.Create(
                 CultureInfo.CurrentCulture,
-                $"мастер {(MasterName.Length > 0 ? MasterName : "не закреплён")} · прошивка {(Firmware.Length == 0 ? "?" : Firmware)} · эталон {(reference is { Length: > 0 } ? reference : "не загружен")}{(service is { } n ? $" · сервисных бортов {n}" : string.Empty)} · не отдано {queue}");
+                $"режим {(Mode is { } mode ? TesterModes.Caption(mode) : "— обновите прошивку тестера")} · мастер {(MasterName.Length > 0 ? MasterName : "не закреплён")} · прошивка {(Firmware.Length == 0 ? "?" : Firmware)} · эталон {(reference is { Length: > 0 } ? reference : "не загружен")}{(service is { } n ? $" · сервисных бортов {n}" : string.Empty)} · не отдано {queue}");
         }
     }
 
@@ -230,7 +237,7 @@ public sealed class TesterRow : INotifyPropertyChanged
 
     private void RaiseAll()
     {
-        foreach (var name in new[] { nameof(Port), nameof(Network), nameof(Info), nameof(Online), nameof(Target), nameof(Title), nameof(Name), nameof(Firmware), nameof(MasterId), nameof(MasterName), nameof(Where), nameof(Details), nameof(Opacity), nameof(Check), nameof(CheckVisibility), nameof(Led), nameof(LedBrush), nameof(LedVisibility), nameof(LedOpacity), nameof(LedBlinks) })
+        foreach (var name in new[] { nameof(Port), nameof(Network), nameof(Info), nameof(Online), nameof(Target), nameof(Title), nameof(Name), nameof(Firmware), nameof(MasterId), nameof(MasterName), nameof(Mode), nameof(Where), nameof(Details), nameof(Opacity), nameof(Check), nameof(CheckVisibility), nameof(Led), nameof(LedBrush), nameof(LedVisibility), nameof(LedOpacity), nameof(LedBlinks) })
         {
             Raise(name);
         }

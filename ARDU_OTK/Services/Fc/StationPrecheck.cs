@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using ARDU_OTK.Services.Store;
 using ARDU_OTK.Shared.Precheck;
@@ -97,13 +98,39 @@ public static class StationPrecheck
             PrecheckSources.Station,
             deviceId,
             ReferenceKey(reference),
-            reference.ParamHash,
+            // Отпечаток эталона, как у отметок тестера: по нему отметку
+            // сопоставляют с эталоном (без раздела регулятора — хеш параметров).
+            reference.Fingerprint,
             boardFirmware?.Trim() ?? string.Empty,
             string.Empty,
             mismatches.Count == 0 ? PrecheckVerdicts.Pass : PrecheckVerdicts.Fail,
             JsonSerializer.Serialize(mismatches, DetailOptions),
             checkedUtc,
             string.Empty);
+    }
+
+    /// <summary>
+    /// Итог отметки регулятора AM32 одной строкой: «Регулятор ✓»,
+    /// «Регулятор · исправлено 3», «Регулятор · не годен».
+    /// </summary>
+    /// <remarks>
+    /// Исправленные тестером поля (<c>fixed</c>) — годный итог: регулятор
+    /// ушёл со стенда с настройками эталона. Оператору важно видеть, что
+    /// их пришлось писать.
+    /// </remarks>
+    public static string DescribeEsc(PrecheckRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        if (!record.IsPass)
+        {
+            return "Регулятор · не годен";
+        }
+
+        var corrected = ReadDetail(record).Count(static m => m.Kind == "fixed");
+        return corrected > 0
+            ? string.Create(CultureInfo.CurrentCulture, $"Регулятор · исправлено {corrected}")
+            : "Регулятор ✓";
     }
 
     /// <summary>Расхождения из <see cref="PrecheckRecord.Detail"/>; неразборчивое поле — пустой список.</summary>

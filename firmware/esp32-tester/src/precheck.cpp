@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "esc_check.h"
 #include "otk_util.h"
 
 namespace {
@@ -38,16 +39,53 @@ const char *productName(uint8_t type) {
 }
 } // namespace
 
-void Precheck::begin(OtkStore &store, ArduPilotChecker &checker, UsbCdcHost &usb) {
+void Precheck::begin(OtkStore &store, ArduPilotChecker &checker, UsbCdcHost &usb, EscCheck &esc) {
     store_ = &store;
     checker_ = &checker;
     usb_ = &usb;
+    esc_ = &esc;
+    esc.begin(store, usb, view_);
+    // Начальный режим из NVS: вход в ESC — как смена режима (latchMode).
+    active_mode_ = "fc";
     checker.setMessageSink(&Precheck::onMessageThunk, this);
     reset();
+    latchMode(true);
+}
+
+void Precheck::latchMode(bool force) {
+    if (!force && active_mode_ == store_->mode()) {
+        return;
+    }
+    if (active_mode_ != store_->mode()) {
+        Serial.printf("[PRECHECK] mode %s -> %s\n", active_mode_.c_str(), store_->mode().c_str());
+    }
+    const bool was_esc = modeIs("esc");
+    active_mode_ = store_->mode();
+    reset();
+    const bool esc = modeIs("esc");
+    if (was_esc != esc) {
+        // USB делят полётник и регулятор. В режиме ESC разбор MAVLink съедал
+        // бы ответы MSP/4-way, а HEARTBEAT тестера закрыл бы ArduPilot вход в
+        // passthrough. Проверка полётника начинается заново: с выхода из ESC
+        // подключённое устройство — новое для неё.
+        if (was_esc) {
+            esc_->stop();
+        }
+        checker_->begin();
+        session_ = checker_->sessionId();
+    }
+    if (esc) {
+        esc_->start();
+    }
+}
+
+bool Precheck::wantsService(const FcCheckResult &res) const {
+    return modeIs("gps") || store_->isServiceUid(res.board_uid);
 }
 
 void Precheck::reset() {
     view_ = PrecheckView{};
+    strncpy(view_.mode, store_->mode().c_str(), sizeof(view_.mode) - 1);
     board_.clear();
     board_.shrink_to_fit();
     received_at_last_round_ = 0;
@@ -85,11 +123,39 @@ void Precheck::update() {
     const FcCheckResult &res = checker_->result();
     const uint32_t now = millis();
 
-    // Новое подключение — новая плата: прежний вердикт к ней не относится.
+    // Режим, заданный сейчас, — для OLED; проверка идёт в active_mode_.
+    strncpy(view_.mode, store_->mode().c_str(), sizeof(view_.mode) - 1);
+    view_.mode[sizeof(view_.mode) - 1] = '\0';
+
+    // Режим ESC: работу ведёт EscCheck::step (main.cpp, вне блокировки). Его
+    // проверка регулятора идёт одним шагом, и между шагами режим меняется сразу.
+    if (modeIs("esc")) {
+        latchMode(false);
+        if (modeIs("esc")) {
+            return;
+        }
+    }
+
+    // Новое подключение — новая плата: прежний вердикт к ней не относится,
+    // и режим берётся заново.
     if (checker_->sessionId() != session_) {
         session_ = checker_->sessionId();
         reset();
         retries_ = 0;
+        latchMode(true);
+    } else if (view_.phase == PrecheckPhase::NO_REFERENCE ||
+               (view_.phase == PrecheckPhase::IDLE && res.status != CheckStatus::ARDUPILOT_OK) ||
+               view_.phase == PrecheckPhase::PASS || view_.phase == PrecheckPhase::FAIL ||
+               view_.phase == PrecheckPhase::SERVICE_PASS || view_.phase == PrecheckPhase::SERVICE_FAIL ||
+               (view_.phase == PrecheckPhase::ERROR && retries_ >= kRetries)) {
+        // Проверки нет (не начнётся без эталона или уже закончилась) — новый
+        // режим действует сразу, без переподключения: станция переводит тестер
+        // в ESC, чтобы снять регулятор, и ждёт этого сразу после команды mode.
+        latchMode(false);
+    }
+
+    if (modeIs("esc")) {
+        return;
     }
 
     // Ошибка сверки — не приговор до переподключения борта: когда полётник
@@ -106,8 +172,8 @@ void Precheck::update() {
         case PrecheckPhase::IDLE:
             if (res.status == CheckStatus::ARDUPILOT_OK) {
                 // Без эталона сверять не с чем, но сервисному борту эталон не
-                // нужен: при непустом списке сервисных сначала узнаём UID.
-                if (!store_->hasReference() && store_->serviceCount() == 0) {
+                // нужен: в режиме GPS или при непустом списке сервисных сначала узнаём UID.
+                if (!store_->hasReference() && store_->serviceCount() == 0 && !modeIs("gps")) {
                     view_.phase = PrecheckPhase::NO_REFERENCE;
                     return;
                 }
@@ -140,7 +206,7 @@ void Precheck::update() {
                     fail("FC sent no UID");
                     return;
                 }
-                if (store_->isServiceUid(res.board_uid)) {
+                if (wantsService(res)) {
                     startService(now);
                     return;
                 }
@@ -746,12 +812,29 @@ const char *phaseName(PrecheckPhase phase) {
         case PrecheckPhase::SERVICE:      return "service_wait";
         case PrecheckPhase::SERVICE_PASS: return "service_pass";
         case PrecheckPhase::SERVICE_FAIL: return "service_fail";
+        case PrecheckPhase::ESC_CONNECT:  return "esc_connect";
+        case PrecheckPhase::ESC_WAIT:     return "esc_wait";
+        case PrecheckPhase::ESC_CHECK:    return "esc_check";
+        case PrecheckPhase::ESC_PASS:     return "esc_pass";
+        case PrecheckPhase::ESC_FAIL:     return "esc_fail";
+        case PrecheckPhase::ESC_ERROR:    return "esc_error";
         default:                          return "idle";
     }
 }
 } // namespace
 
 LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre) {
+    // Режим ESC: полётник тут ни при чём (его проверка стоит). Синий — работа с
+    // регулятором: медленно — ждём, часто — идёт; итог — общими цветами.
+    switch (pre.phase) {
+        case PrecheckPhase::ESC_CONNECT:
+        case PrecheckPhase::ESC_WAIT:  return {"blue_slow", 0, 0, 4, LedBlink::SLOW};
+        case PrecheckPhase::ESC_CHECK: return {"blue_fast", 0, 0, 4, LedBlink::FAST};
+        case PrecheckPhase::ESC_PASS:  return {"green", 0, 4, 0, LedBlink::STEADY};
+        case PrecheckPhase::ESC_FAIL:  return {"magenta", 4, 0, 4, LedBlink::STEADY};
+        case PrecheckPhase::ESC_ERROR: return {"orange", 4, 1, 0, LedBlink::STEADY};
+        default:                       break;
+    }
     switch (res.status) {
         case CheckStatus::WAIT_USB:          return {"red_slow", 4, 0, 0, LedBlink::SLOW};
         case CheckStatus::ERR_NOT_CDC:       return {"white", 3, 3, 3, LedBlink::STEADY};
@@ -789,6 +872,19 @@ LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre) {
 
 void Precheck::describe(JsonObject out) const {
     out["led"] = ledSignal(checker_->result(), view_).code;
+    if (isEscPhase(view_.phase)) {
+        // Полётник в режиме ESC не проверяется — поля "fc" нет.
+        out["mode"] = "esc";
+        out["phase"] = phaseName(view_.phase);
+        if (view_.esc_via[0] != '\0') out["via"] = view_.esc_via;
+        if (view_.esc_fw[0] != '\0') out["escFw"] = view_.esc_fw;
+        if (view_.phase == PrecheckPhase::ESC_PASS || view_.phase == PrecheckPhase::ESC_FAIL) {
+            out["fixed"] = view_.fixed;
+            out["mismatches"] = view_.mismatches;
+        }
+        if (view_.message[0] != '\0') out["message"] = view_.message;
+        return;
+    }
     out["fc"] = ArduPilotChecker::statusName(checker_->result().status);
     out["phase"] = phaseName(view_.phase);
     if (view_.phase == PrecheckPhase::FAIL) {

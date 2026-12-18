@@ -6,6 +6,7 @@
 #include "otk_lock.h"
 #include "otk_store.h"
 #include "precheck.h"
+#include "esc_check.h"
 #include "otk_protocol.h"
 #include "otk_remote.h"
 #include "otk_wifi.h"
@@ -14,7 +15,8 @@
 //
 //   fc       — байты от полётника (уведомление от USB-хоста): разбор MAVLink,
 //              проверка полётника, сверка. Высший приоритет среди своих:
-//              поток PARAM_VALUE не ждёт.
+//              поток PARAM_VALUE не ждёт. В режиме ESC — обмен с регулятором
+//              AM32 (EscCheck), MAVLink не разбирается и не шлётся.
 //   station  — прерывание приёма UART порта станции (onReceive): команды.
 //   net      — Wi‑Fi: сигнал о себе, отметки станции, команды по сети.
 //              Может блокироваться на TCP секундами — никого не держит.
@@ -31,6 +33,7 @@ static ArduPilotChecker g_checker;
 static StatusDisplay g_display;
 static OtkStore g_store;
 static Precheck g_precheck;
+static EscCheck g_esc;
 static OtkProtocol g_protocol;
 static OtkWifi g_wifi;
 static OtkRemote g_remote;
@@ -52,12 +55,25 @@ void fcTask(void *) {
         // (повтор запросов, потеря HEARTBEAT) без новых байтов.
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
 
-        otk::Guard guard;
-        g_checker.update(g_usb_host);
-        // Во время обновления прошивки сверка не запускается: запись во флеш
-        // и чтение тысячи параметров одновременно растягивают обе операции.
-        if (!g_protocol.updating()) {
-            g_precheck.update();
+        bool esc = false;
+        {
+            otk::Guard guard;
+            // В режиме ESC байты USB — ответы MSP/4-way: разбор MAVLink их бы
+            // съел, а HEARTBEAT тестера закрыл бы ArduPilot вход в passthrough.
+            if (!g_precheck.escActive()) {
+                g_checker.update(g_usb_host);
+            }
+            // Во время обновления прошивки сверка не запускается: запись во флеш
+            // и чтение тысячи параметров одновременно растягивают обе операции.
+            if (!g_protocol.updating()) {
+                g_precheck.update();
+                esc = g_precheck.escActive();
+            }
+        }
+        // Обмен с регулятором блокирующий (до секунд) — вне блокировки: станция,
+        // сеть и индикатор всё это время работают. Состояние EscCheck берёт её сам.
+        if (esc) {
+            g_esc.step();
         }
     }
 }
@@ -121,7 +137,7 @@ void setup() {
     g_display.begin();
     g_store.begin();
     g_checker.begin();
-    g_precheck.begin(g_store, g_checker, g_usb_host);
+    g_precheck.begin(g_store, g_checker, g_usb_host, g_esc);
     g_protocol.begin(g_store, g_precheck);
     g_wifi.begin(g_store, g_precheck);
     g_remote.begin(g_store, g_protocol);

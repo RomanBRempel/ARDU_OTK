@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ARDU_OTK.Services.Fc;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Network;
 using ARDU_OTK.Shared.Security;
 using Microsoft.Data.Sqlite;
@@ -220,9 +221,14 @@ public sealed partial class SqliteCalibrationStore
                     var name = reference.Name.Trim();
                     var normalized = NormalizeName(name);
                     var local = await ReadLocalByNameAsync(connection, transaction, normalized, ct).ConfigureAwait(false);
+                    // Тот же эталон — тот же отпечаток, а не только хеш параметров:
+                    // местный эталон с другим разделом регулятора — другой эталон.
+                    var networkFingerprint = EscReferenceSection.Fingerprint(
+                        reference.ParamHash,
+                        drafts.TryGetValue(reference.Id, out var knownDraft) ? knownDraft.Esc : null);
                     if (local is { } same
                         && same.NetworkId is null
-                        && string.Equals(same.ParamHash, reference.ParamHash, StringComparison.OrdinalIgnoreCase))
+                        && string.Equals(same.Fingerprint, networkFingerprint, StringComparison.OrdinalIgnoreCase))
                     {
                         await ExecuteAsync(connection, transaction,
                             "UPDATE Reference SET NetworkId = $networkId, RetiredUtc = $retired WHERE Id = $id;", ct,
@@ -610,12 +616,13 @@ public sealed partial class SqliteCalibrationStore
         }
     }
 
-    private static async Task<(long Id, string ParamHash, Guid? NetworkId)?> ReadLocalByNameAsync(
+    private static async Task<(long Id, string Fingerprint, Guid? NetworkId)?> ReadLocalByNameAsync(
         SqliteConnection connection, SqliteTransaction transaction, string normalized, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT Id, ParamHash, NetworkId FROM Reference WHERE NameNormalized = $normalized;";
+        command.CommandText =
+            "SELECT Id, ParamHash, NetworkId, EscFirmware, EscFields, Name FROM Reference WHERE NameNormalized = $normalized;";
         AddParameter(command, "$normalized", normalized);
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -623,7 +630,11 @@ public sealed partial class SqliteCalibrationStore
             return null;
         }
 
-        return (reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : Guid.Parse(reader.GetString(2)));
+        var esc = ReadEscSection(reader.GetString(5), reader.GetString(3), reader.GetString(4));
+        return (
+            reader.GetInt64(0),
+            EscReferenceSection.Fingerprint(reader.GetString(1), esc),
+            reader.IsDBNull(2) ? null : Guid.Parse(reader.GetString(2)));
     }
 
     private static async Task<List<(long Id, string? NetworkId)>> ReadActiveReferenceKeysAsync(

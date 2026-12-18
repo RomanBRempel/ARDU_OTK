@@ -206,6 +206,9 @@ void OtkWifi::sendProbe() {
         doc["masterId"] = store_->masterId();
         doc["masterName"] = store_->masterName();
     }
+    // Режим и время его выбора: станция досылает режим мастера, если её выбор новее.
+    doc["mode"] = store_->mode();
+    doc["modeAt"] = store_->modeSetAt();
     doc["fw"] = TESTER_FW_VERSION;
     doc["ctl"] = OtkRemote::kPort;
     doc["queue"] = static_cast<uint32_t>(queue_);

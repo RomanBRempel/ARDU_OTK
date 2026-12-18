@@ -135,6 +135,7 @@ public sealed partial class ReferenceEditorPage : Page
         _ready = true;
 
         RenderScripts();
+        RenderEsc();
         RebuildRoleTree();
         UpdateGate();
     }
@@ -310,6 +311,7 @@ public sealed partial class ReferenceEditorPage : Page
         }
 
         _ = LoadStoredScriptsAsync(source);
+        LoadEsc(source.Esc, editable: true);
         _ = PrefillAuthorAsync();
 
         FrozenBar.Severity = InfoBarSeverity.Informational;
@@ -376,6 +378,9 @@ public sealed partial class ReferenceEditorPage : Page
         AddScriptButton.IsEnabled = false;
         ReadScriptsButton.IsEnabled = false;
         _ = LoadStoredScriptsAsync(reference);
+
+        // Раздел регулятора — содержимое эталона и входит в его отпечаток.
+        LoadEsc(reference.Esc, editable: false);
 
         if (reference.HasRuns)
         {
@@ -527,6 +532,7 @@ public sealed partial class ReferenceEditorPage : Page
 
         AddScriptButton.IsEnabled = ScriptsEditable;
         ReadScriptsButton.IsEnabled = ScriptsEditable;
+        RenderEsc();
 
         UpdateGate();
     }
@@ -1526,6 +1532,8 @@ public sealed partial class ReferenceEditorPage : Page
             problems.Add("идёт чтение скриптов с борта");
         }
 
+        AddEscProblems(problems);
+
         if (!TryReadTolerance(HeadingToleranceBox, out _))
         {
             problems.Add("допуск курса вне диапазона 0,1…90°");
@@ -1545,7 +1553,7 @@ public sealed partial class ReferenceEditorPage : Page
         // законную работу за то, чего на этом шаге ещё не должно быть.
         RenderTopologyNotice();
 
-        var ready = problems.Count == 0 && !_saving && !_snapshotting && !_readingScripts;
+        var ready = problems.Count == 0 && !_saving && !_snapshotting && !_readingScripts && !_readingEsc;
 
         GateBar.IsOpen = problems.Count > 0 && !_saving;
         GateBar.Message = problems.Count == 0 ? string.Empty : "Не готово: " + string.Join(", ", problems) + ".";
@@ -1648,6 +1656,7 @@ public sealed partial class ReferenceEditorPage : Page
                     Firmware = _parameters.Firmware,
                     Roles = _roles,
                     Scripts = _scripts.OrderBy(static s => s.Path, StringComparer.Ordinal).ToArray(),
+                    Esc = BuildEscSection(),
                 }).ConfigureAwait(true);
             }
             else
@@ -1699,6 +1708,7 @@ public sealed partial class ReferenceEditorPage : Page
 
         AddScriptButton.IsEnabled = ScriptsEditable;
         ReadScriptsButton.IsEnabled = ScriptsEditable;
+        RenderEsc();
 
         if (_editing?.HasRuns != true)
         {

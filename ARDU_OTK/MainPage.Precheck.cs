@@ -103,8 +103,18 @@ public sealed partial class MainPage
             return;
         }
 
+        // Регуляторы AM32: эталон полётника к ним не относится.
+        if (record.IsEsc)
+        {
+            SetPrecheckText(
+                $"{StationPrecheck.DescribeEsc(record)} · {when} · {who}",
+                record.IsPass ? "SystemFillColorSuccessBrush" : "SystemFillColorCriticalBrush",
+                DescribePrecheck(record, uid));
+            return;
+        }
+
         var sameReference = _selectedReference is { } reference
-            && string.Equals(record.ReferenceHash, reference.ParamHash, StringComparison.Ordinal);
+            && string.Equals(record.ReferenceHash, reference.Fingerprint, StringComparison.Ordinal);
 
         // Отметка по другому эталону не говорит ничего о годности под выбранный:
         // показывается, но без цвета вердикта.
@@ -136,6 +146,10 @@ public sealed partial class MainPage
         {
             sb.Append("Сервисная проверка · ").Append(DescribeSensors(record))
                 .Append(" · параметры не сверялись");
+        }
+        else if (record.IsEsc)
+        {
+            sb.Append(StationPrecheck.DescribeEsc(record));
         }
         else
         {

@@ -110,6 +110,32 @@ public sealed class NetworkStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Local_reference_with_same_params_but_other_esc_section_is_not_linked()
+    {
+        var admin = await StoreAsync("admin");
+        await admin.CreateNetworkAsync(new NetworkUser(
+            Guid.NewGuid(), "admin", "Админ", OtkRoles.Admin, true, SecretHasher.Hash("admin-pass-1", 1000), null));
+        var path = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".param");
+        await File.WriteAllTextAsync(path, "COMPASS_USE,1\n");
+        await admin.CreateReferenceAsync(new NewCalibrationReference(
+            "Борт-А", string.Empty, ReferenceParameters.Load(path), 10, 10, false, "тест")
+        {
+            Esc = ARDU_OTK.Shared.Esc.EscReferenceSection.Create("2.18", [new ARDU_OTK.Shared.Esc.EscField(26, 55)]),
+        });
+        var stand = await StoreAsync("stand");
+        await CreateReferenceAsync(stand, "Борт-А", "COMPASS_USE,1");
+
+        var report = await ApplyAsync(stand, await IssueAsync(admin));
+
+        // Хеш параметров тот же, отпечаток — нет: это другой эталон.
+        Assert.Equal(0, report.Linked);
+        Assert.Equal("Борт-А (местный)", Assert.Single(report.RenamedLocal));
+        var network = (await stand.ListReferencesAsync()).Single(r => r.Name == "Борт-А");
+        Assert.NotNull(network.Esc);
+        Assert.Equal(55, network.Esc!.Fields.Single().Value);
+    }
+
+    [Fact]
     public async Task Retirement_by_admin_reaches_stand_with_next_package()
     {
         var admin = await AdminWithReferenceAsync("Борт-А", "COMPASS_USE,1");
@@ -214,6 +240,8 @@ public sealed class NetworkStoreTests : IDisposable
                 DROP TABLE Master;
                 DROP TABLE ServiceBoard;
                 ALTER TABLE Run DROP COLUMN BoardUid;
+                ALTER TABLE Reference DROP COLUMN EscFirmware;
+                ALTER TABLE Reference DROP COLUMN EscFields;
                 PRAGMA user_version = 6;
                 """;
             await command.ExecuteNonQueryAsync();

@@ -449,3 +449,34 @@ public static class ReferenceCaption
             $"{reference.SourceName} · параметров {reference.ParamCount} · {ReferenceParameters.ShortHash(reference.ParamHash)}");
     }
 }
+
+/// <summary>Поле регулятора AM32 в разделе эталона: имя, offset, значение и «контролировать».</summary>
+public sealed class EscFieldRow
+{
+    public EscFieldRow(int offset, byte value, bool controlled, bool canEdit)
+    {
+        Offset = offset;
+        Value = value;
+        IsControlled = controlled;
+        CanEdit = canEdit;
+        Name = ARDU_OTK.Shared.Esc.Am32Eeprom.FieldName(offset);
+        OffsetText = offset.ToString(CultureInfo.InvariantCulture);
+        ValueText = value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    public int Offset { get; }
+
+    public byte Value { get; }
+
+    public string Name { get; }
+
+    public string OffsetText { get; }
+
+    public string ValueText { get; }
+
+    /// <summary>Технолог отметил поле: тестер его сверяет и исправляет.</summary>
+    public bool IsControlled { get; set; }
+
+    /// <summary>Флажок доступен: эталон ещё не записан в реестр.</summary>
+    public bool CanEdit { get; }
+}

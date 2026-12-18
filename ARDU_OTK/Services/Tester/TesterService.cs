@@ -159,7 +159,7 @@ public sealed class TesterService
 
     /// <summary>Что тестер сообщает о себе.</summary>
     public Task<TesterInfo> InspectAsync(TesterTarget target, CancellationToken ct = default) =>
-        WithClientAsync(target, (client, c) => client.HelloAsync(c), ct);
+        WithClientAsync(target, (client, c) => HelloAsync(client, c), ct);
 
     /// <summary>
     /// Меняет в тестере то, что задано в <paramref name="changes"/>, и сверяет часы.
@@ -187,7 +187,7 @@ public sealed class TesterService
             target,
             async (client, c) =>
             {
-                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
 
                 progress?.Report("время");
@@ -214,30 +214,143 @@ public sealed class TesterService
 
                 if (compact is not null)
                 {
-                    await client.LoadReferenceAsync(compact, progress, c).ConfigureAwait(false);
+                    if (EscWarning(changes.Reference, info) is { } warning)
+                    {
+                        LogLine?.Invoke(this, "[ARDU_OTK] " + warning);
+                        progress?.Report(warning);
+                    }
+
+                    await client.LoadReferenceAsync(compact, progress, c, withEsc: info.SupportsEsc).ConfigureAwait(false);
                 }
 
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
-                return await client.HelloAsync(c).ConfigureAwait(false);
+
+                // Смена мастера обнуляет время режима в тестере: режим берётся по новому мастеру.
+                if (changes.Master is not null)
+                {
+                    info = await HelloAsync(client, c).ConfigureAwait(false);
+                }
+
+                await EnsureModeAsync(client, info, progress, c).ConfigureAwait(false);
+                return await HelloAsync(client, c).ConfigureAwait(false);
             },
             ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Досылает тестеру список сервисных бортов, если его список отличается от
-    /// списка сети. Для тестера в Wi‑Fi станция делает это сама, увидев в его
-    /// сигнале чужой отпечаток (<see cref="ARDU_OTK.Services.Sync.NetworkTester.ServiceHash"/>).
+    /// Досылает тестеру список сервисных бортов и режим его мастера, если они
+    /// отличаются от того, что знает станция. Для тестера в Wi‑Fi станция делает
+    /// это сама, увидев в его сигнале другой отпечаток списка
+    /// (<see cref="ARDU_OTK.Services.Sync.NetworkTester.ServiceHash"/>) или режим
+    /// (<see cref="ARDU_OTK.Services.Sync.NetworkTester.Mode"/>).
     /// </summary>
-    /// <returns><c>true</c> — список отправлен; <c>false</c> — у тестера уже такой.</returns>
+    /// <returns><c>true</c> — что-то отправлено; <c>false</c> — у тестера всё как надо.</returns>
     /// <exception cref="TesterException">Стенд не в сети, протокол не совпал или тестер отказал.</exception>
-    public Task<bool> SyncServiceListAsync(TesterTarget target, CancellationToken ct = default) =>
+    public Task<bool> SyncSettingsAsync(TesterTarget target, CancellationToken ct = default) =>
         WithClientAsync(
             target,
             async (client, c) =>
             {
-                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
-                return await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
+                var list = await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
+                var mode = await EnsureModeAsync(client, info, null, c).ConfigureAwait(false);
+                return list || mode;
+            },
+            ct);
+
+    /// <summary>Тестер ответил на <c>hello</c> — по кабелю или по сети. Для доклада в ERP.</summary>
+    public event EventHandler<TesterInfo>? Seen;
+
+    private async Task<TesterInfo> HelloAsync(TesterClient client, CancellationToken ct, int attempts = 3)
+    {
+        var info = await client.HelloAsync(ct, attempts).ConfigureAwait(false);
+        Seen?.Invoke(this, info);
+        return info;
+    }
+
+    /// <summary>
+    /// 🔴 Режим мастера доезжает до тестера при каждом сеансе с ним, как список
+    /// сервисных: тестер в старом режиме проверил бы не то, что выбрал слесарь.
+    /// Тестер без мастера и прошивка без режимов не переключаются.
+    /// </summary>
+    private async Task<bool> EnsureModeAsync(
+        TesterClient client, TesterInfo info, IProgress<string>? progress, CancellationToken ct)
+    {
+        if (TesterModeSync.MasterKey(info.MasterId) is not { } master)
+        {
+            return false;
+        }
+
+        var modes = await _store.ListTesterModesAsync(ct).ConfigureAwait(false);
+        if (!modes.TryGetValue(master, out var setting)
+            || TesterModeSync.ModeToDeliver(setting, info.Mode, info.ModeSetAtUnixMs) is not { } mode)
+        {
+            return false;
+        }
+
+        progress?.Report("режим " + TesterModes.Caption(mode));
+        await client.SetModeAsync(mode, setting.SetAtUtc, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Предупреждение оператору: в эталоне есть раздел регулятора, а прошивка
+    /// тестера регуляторы не программирует. Эталон при этом грузится — без
+    /// раздела. <c>null</c> — предупреждать не о чем.
+    /// </summary>
+    public static string? EscWarning(CalibrationReference? reference, TesterInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        return reference?.Esc is not null && !info.SupportsEsc
+            ? "тестер не программирует регуляторы: раздел «Регулятор AM32» не загружен, обновите прошивку тестера"
+            : null;
+    }
+
+    /// <summary>
+    /// Снимает блок настроек с регулятора на линии тестера — для раздела эталона.
+    /// </summary>
+    /// <remarks>
+    /// Тестер не в режиме ESC переключается в него на время чтения и
+    /// возвращается в прежний режим с прежним временем выбора: снятие образца —
+    /// не выбор режима, и правило «новее выбор — побеждает» оно трогать не должно.
+    /// Чтение отметок не создаёт и в регулятор не пишет.
+    /// </remarks>
+    /// <exception cref="TesterException">Прошивка без регуляторов, тестер отказал или регулятора на линии нет.</exception>
+    public Task<TesterEscRead> ReadEscAsync(TesterTarget target, IProgress<string>? progress, CancellationToken ct = default) =>
+        WithClientAsync(
+            target,
+            async (client, c) =>
+            {
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
+                EnsureProtocol(info);
+                if (!info.SupportsEsc || info.Mode is null)
+                {
+                    throw new TesterException("Тестер не программирует регуляторы: обновите прошивку тестера.");
+                }
+
+                var previous = info.Mode;
+                var setAt = DateTimeOffset.FromUnixTimeMilliseconds(info.ModeSetAtUnixMs);
+                if (previous != TesterModes.Esc)
+                {
+                    progress?.Report("переключаем тестер в режим ESC…");
+                    await client.SetModeAsync(TesterModes.Esc, setAt, c).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    progress?.Report("читаем регулятор…");
+                    return await client.EscReadAsync(c).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (previous != TesterModes.Esc)
+                    {
+                        // Возврат режима — и при отказе чтения: тестер, оставленный
+                        // в ESC, перестал бы проверять полётники слесаря.
+                        await client.SetModeAsync(previous, setAt, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
             },
             ct);
 
@@ -290,9 +403,10 @@ public sealed class TesterService
             target,
             async (client, c) =>
             {
-                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureModeAsync(client, info, progress, c).ConfigureAwait(false);
 
                 int accepted = 0, duplicates = 0, rejected = 0;
                 while (await client.NextAsync(c).ConfigureAwait(false) is { } record)
@@ -346,7 +460,7 @@ public sealed class TesterService
         try
         {
             progress?.Report("опрос тестера…");
-            current = await WithClientAsync(target, (client, c) => client.HelloAsync(c, attempts: 2), ct).ConfigureAwait(false);
+            current = await WithClientAsync(target, (client, c) => HelloAsync(client, c, attempts: 2), ct).ConfigureAwait(false);
         }
         catch (TesterException) when (firmware.CanFlashFromScratch && !target.IsNetwork)
         {
