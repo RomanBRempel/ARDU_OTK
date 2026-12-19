@@ -1692,6 +1692,7 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <!--
@@ -1764,7 +1765,28 @@
                         Click="OnFinishClick"
                         Content="Ребут и проверка"
                         IsEnabled="False" />
+
+                    <!--
+                        Повторная печать ЕТ борта текущего прогона. Только после
+                        вердикта ГОДЕН: этикетка на непринятом борту — ложь о нём.
+                    -->
+                    <Button
+                        x:Name="PrintLabelButton"
+                        Grid.Column="7"
+                        Click="OnPrintLabelClick"
+                        IsEnabled="False"
+                        ToolTipService.ToolTip="Повторно напечатать этикетку (ЕТ) борта текущего прогона на принтере станции.">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon FontSize="14" Glyph="&#xE749;" />
+                            <TextBlock Text="Печать этикетки" />
+                        </StackPanel>
+                    </Button>
                 </Grid>
+                <InfoBar
+                    x:Name="LabelBar"
+                    IsClosable="True"
+                    IsOpen="False"
+                    Title="Этикетка" />
                 <InfoBar
                     x:Name="ReadyBar"
                     IsClosable="False"

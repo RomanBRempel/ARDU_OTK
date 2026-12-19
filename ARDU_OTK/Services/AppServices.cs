@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using ARDU_OTK.Services.Erp;
+using ARDU_OTK.Services.Labels;
 using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Fc.Mavlink;
 using ARDU_OTK.Services.Network;
@@ -62,6 +63,7 @@ public sealed class AppServices
             info.Mac, DateTimeOffset.UtcNow, info.Name, info.MasterId, info.Mode, info.Firmware));
         Erp = new ErpExportService(Store, TesterSightings, ObserveNetworkTesters);
         Erp.TesterModesChanged += (_, _) => TesterModesChanged?.Invoke(this, EventArgs.Empty);
+        Labels = new LabelPrintService(Store);
 
         // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.
         PrecheckChanged += (_, _) => Sync.Nudge();
@@ -101,6 +103,9 @@ public sealed class AppServices
 
     /// <summary>Выгрузка в Strigon ERP (журнал ОТК). Без настройки ничего не делает.</summary>
     public ErpExportService Erp { get; }
+
+    /// <summary>Повторная печать ЕТ из портала на принтер, привязанный к станции.</summary>
+    public LabelPrintService Labels { get; }
 
     /// <summary>
     /// Идёт процедура либо открыт прогон: стенд нельзя ни обновлять, ни
