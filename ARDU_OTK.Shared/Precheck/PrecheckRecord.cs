@@ -37,6 +37,9 @@ public static class PrecheckModes
     /// Проверка и настройка регуляторов AM32 (режим тестера ESC). UID — не борта,
     /// а <c>ESC-&lt;UID стенда&gt;</c>: с бортами и прогонами такие отметки не
     /// связываются. Итог — в вердикте, расхождения — в <see cref="PrecheckRecord.Detail"/>.
+    /// Эталон отметки — не эталон борта, а редакция настроек регуляторов сети
+    /// (<c>EscSettingsRecord</c>): <c>ReferenceId</c> — её ключ, <c>ReferenceHash</c> —
+    /// отпечаток набора.
     /// </summary>
     public const string Esc = "esc";
 }

@@ -118,8 +118,7 @@ public sealed class TesterModesStoreTests : IAsyncLifetime
                 DROP TABLE Precheck;
                 ALTER TABLE Precheck_v11 RENAME TO Precheck;
                 DROP TABLE TesterMode;
-                ALTER TABLE Reference DROP COLUMN EscFirmware;
-                ALTER TABLE Reference DROP COLUMN EscFields;
+                DROP TABLE EscSettings;
                 PRAGMA user_version = 11;
                 """;
             await command.ExecuteNonQueryAsync();

@@ -24,6 +24,9 @@ constexpr const char *kNvs = "otk";
 // Список сервисных бортов: первая строка — отпечаток, дальше UID по строке.
 constexpr const char *kSvcFile = "/svc.txt";
 constexpr const char *kSvcTmp = "/svc.tmp";
+// Набор настроек регуляторов AM32: строка H (id, hash, версия), дальше E по полю.
+constexpr const char *kEscFile = "/esc.txt";
+constexpr const char *kEscTmp = "/esc.tmp";
 
 // Поля заголовка эталона пишутся через табуляцию: знак табуляции и перевод
 // строки в них недопустимы, иначе файл перестанет разбираться.
@@ -71,6 +74,7 @@ bool OtkStore::begin() {
 
     loadReference();
     loadServiceList();
+    loadEscSettings();
 
     // Уборка до первого счёта очереди: oldest() уносит нечитаемые файлы в /bad.
     QueuedRecord probe;
@@ -92,8 +96,6 @@ bool OtkStore::loadReference() {
     has_reference_ = false;
     params_.clear();
     rules_.clear();
-    esc_fields_.clear();
-    esc_fw_ = String();
 
     File f = LittleFS.open(kRefFile, "r");
     if (!f) {
@@ -129,44 +131,24 @@ bool OtkStore::loadReference() {
             strncpy(r.pattern, pattern.c_str(), sizeof(r.pattern) - 1);
             r.controlled = controlled == "1";
             rules_.push_back(r);
-        } else if (kind == 'V') {
-            esc_fw_ = nextField(line);
-        } else if (kind == 'E') {
-            const long offset = nextField(line).toInt();
-            const long value = nextField(line).toInt();
-            if (offset >= 0 && offset < esc::kEepromSize && value >= 0 && value <= 255) {
-                esc_fields_.push_back(RefEscField{static_cast<uint8_t>(offset), static_cast<uint8_t>(value)});
-            }
         }
+        // Строки V/E (раздел регулятора у эталона прошивок 0.24–0.25) пропускаются:
+        // настройки AM32 теперь отдельный набор сети.
     }
     f.close();
 
     // Поиск по имени двоичный: порядок обязан быть побайтовым, как у станции (Ordinal).
     std::sort(params_.begin(), params_.end(),
               [](const RefParam &a, const RefParam &b) { return strcmp(a.name, b.name) < 0; });
-    std::sort(esc_fields_.begin(), esc_fields_.end(),
-              [](const RefEscField &a, const RefEscField &b) { return a.offset < b.offset; });
 
     has_reference_ = ref_id_.length() > 0;
     return has_reference_;
 }
 
 bool OtkStore::beginReference(const char *id, const char *hash, const char *name, const char *firmware,
-                              uint32_t params, uint32_t rules, uint32_t esc, const char *esc_fw, String &error) {
+                              uint32_t params, uint32_t rules, String &error) {
     if (!cleanField(id) || !cleanField(hash) || !cleanField(name) || !cleanField(firmware) || strlen(id) == 0) {
         error = "недопустимые поля заголовка эталона";
-        return false;
-    }
-    uint8_t major = 0, minor = 0;
-    if (esc_fw == nullptr) {
-        esc_fw = "";
-    }
-    if (esc_fw[0] != '\0' && !esc::parseVersion(esc_fw, major, minor)) {
-        error = "версия AM32 — major.minor";
-        return false;
-    }
-    if (esc > esc::kEepromSize) {
-        error = "полей регулятора больше 192";
         return false;
     }
 
@@ -181,16 +163,10 @@ bool OtkStore::beginReference(const char *id, const char *hash, const char *name
     }
 
     upload_.printf("H\t%s\t%s\t%s\t%s\n", id, hash, firmware, name);
-    if (esc_fw[0] != '\0') {
-        upload_.printf("V\t%s\n", esc_fw);
-    }
     upload_params_expected_ = params;
     upload_rules_expected_ = rules;
-    upload_esc_expected_ = esc;
     upload_params_ = 0;
     upload_rules_ = 0;
-    upload_esc_ = 0;
-    memset(upload_esc_seen_, 0, sizeof(upload_esc_seen_));
     return true;
 }
 
@@ -225,10 +201,77 @@ bool OtkStore::appendRule(const char *pattern, bool controlled, String &error) {
     return true;
 }
 
+// --- Настройки регуляторов AM32 ----------------------------------------------
+
+void OtkStore::loadEscSettings() {
+    esc_id_ = String();
+    esc_hash_ = String();
+    esc_fw_ = String();
+    esc_fields_.clear();
+
+    File f = LittleFS.open(kEscFile, "r");
+    if (!f) {
+        return;
+    }
+    while (f.available()) {
+        String line = f.readStringUntil('\n');
+        if (line.length() < 2) {
+            continue;
+        }
+        const char kind = line[0];
+        line = line.substring(2);
+        if (kind == 'H') {
+            esc_id_ = nextField(line);
+            esc_hash_ = nextField(line);
+            esc_fw_ = nextField(line);
+        } else if (kind == 'E') {
+            const long offset = nextField(line).toInt();
+            const long value = nextField(line).toInt();
+            if (offset >= 0 && offset < esc::kEepromSize && value >= 0 && value <= 255) {
+                esc_fields_.push_back(RefEscField{static_cast<uint8_t>(offset), static_cast<uint8_t>(value)});
+            }
+        }
+    }
+    f.close();
+    std::sort(esc_fields_.begin(), esc_fields_.end(),
+              [](const RefEscField &a, const RefEscField &b) { return a.offset < b.offset; });
+}
+
+bool OtkStore::beginEscSettings(const char *id, const char *hash, const char *fw, uint32_t count, String &error) {
+    if (fw == nullptr) {
+        fw = "";
+    }
+    if (!cleanField(id) || !cleanField(hash) || !cleanField(fw) || strlen(id) > 40 || strlen(hash) > 64) {
+        error = "недопустимые поля заголовка набора регулятора";
+        return false;
+    }
+    uint8_t major = 0, minor = 0;
+    if (fw[0] != '\0' && !esc::parseVersion(fw, major, minor)) {
+        error = "версия AM32 — major.minor";
+        return false;
+    }
+    if (count > esc::kEepromSize) {
+        error = "полей регулятора больше 192";
+        return false;
+    }
+    if (id[0] == '\0' && (count != 0 || fw[0] != '\0')) {
+        error = "набор регулятора без id";
+        return false;
+    }
+    esc_upload_ = true;
+    upload_esc_id_ = id;
+    upload_esc_hash_ = hash;
+    upload_esc_fw_ = fw;
+    upload_esc_expected_ = count;
+    upload_esc_ = 0;
+    memset(upload_esc_seen_, 0, sizeof(upload_esc_seen_));
+    return true;
+}
+
 bool OtkStore::appendEscField(int32_t offset, int32_t value, uint32_t &received, String &error) {
     received = upload_esc_;
-    if (!upload_) {
-        error = "загрузка эталона не начата";
+    if (!esc_upload_) {
+        error = "загрузка набора регулятора не начата";
         return false;
     }
     if (offset < 0 || offset >= esc::kEepromSize || value < 0 || value > 255) {
@@ -247,10 +290,54 @@ bool OtkStore::appendEscField(int32_t offset, int32_t value, uint32_t &received,
         error = "полей регулятора больше, чем объявлено";
         return false;
     }
-    upload_.printf("E\t%ld\t%ld\n", static_cast<long>(offset), static_cast<long>(value));
     upload_esc_seen_[offset / 8] |= bit;
     upload_esc_values_[offset] = static_cast<uint8_t>(value);
     received = ++upload_esc_;
+    return true;
+}
+
+bool OtkStore::commitEscSettings(String &error) {
+    if (!esc_upload_) {
+        error = "загрузка набора регулятора не начата";
+        return false;
+    }
+    esc_upload_ = false;
+    if (upload_esc_ != upload_esc_expected_) {
+        error = "набор регулятора пришёл не полностью";
+        return false;
+    }
+
+    if (upload_esc_id_.length() == 0) {
+        // Набор в сети очищен.
+        LittleFS.remove(kEscFile);
+    } else {
+        // 🔴 Как эталон: прежний набор заменяется только целым новым.
+        File f = LittleFS.open(kEscTmp, "w");
+        if (!f) {
+            error = "набор регулятора не сохранён";
+            return false;
+        }
+        f.printf("H\t%s\t%s\t%s\n", upload_esc_id_.c_str(), upload_esc_hash_.c_str(), upload_esc_fw_.c_str());
+        for (int offset = 0; offset < esc::kEepromSize; ++offset) {
+            if ((upload_esc_seen_[offset / 8] & (1u << (offset % 8))) != 0) {
+                f.printf("E\t%d\t%u\n", offset, static_cast<unsigned>(upload_esc_values_[offset]));
+            }
+        }
+        f.close();
+        LittleFS.remove(kEscFile);
+        if (!LittleFS.rename(kEscTmp, kEscFile)) {
+            error = "набор регулятора не сохранён";
+            return false;
+        }
+    }
+
+    loadEscSettings();
+    if (esc_id_ != upload_esc_id_ || esc_fields_.size() != upload_esc_expected_) {
+        error = "сохранённый набор регулятора не читается";
+        return false;
+    }
+    Serial.printf("[STORE] ESC settings '%s': %u fields (AM32 %s)\n", esc_id_.length() ? esc_id_.c_str() : "-",
+                  static_cast<unsigned>(esc_fields_.size()), esc_fw_.length() ? esc_fw_.c_str() : "-");
     return true;
 }
 
@@ -261,8 +348,7 @@ bool OtkStore::commitReference(String &error) {
     }
     upload_.close();
 
-    if (upload_params_ != upload_params_expected_ || upload_rules_ != upload_rules_expected_ ||
-        upload_esc_ != upload_esc_expected_) {
+    if (upload_params_ != upload_params_expected_ || upload_rules_ != upload_rules_expected_) {
         LittleFS.remove(kRefTmp);
         error = "эталон пришёл не полностью";
         return false;
@@ -280,9 +366,8 @@ bool OtkStore::commitReference(String &error) {
         return false;
     }
 
-    Serial.printf("[STORE] reference '%s' loaded: %u params, %u rules, %u ESC fields (AM32 %s)\n",
-                  ref_name_.c_str(), static_cast<unsigned>(params_.size()), static_cast<unsigned>(rules_.size()),
-                  static_cast<unsigned>(esc_fields_.size()), esc_fw_.length() ? esc_fw_.c_str() : "-");
+    Serial.printf("[STORE] reference '%s' loaded: %u params, %u rules\n",
+                  ref_name_.c_str(), static_cast<unsigned>(params_.size()), static_cast<unsigned>(rules_.size()));
     return true;
 }
 

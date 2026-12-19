@@ -114,7 +114,7 @@ public sealed partial class MainPage
         }
 
         var sameReference = _selectedReference is { } reference
-            && string.Equals(record.ReferenceHash, reference.Fingerprint, StringComparison.Ordinal);
+            && string.Equals(record.ReferenceHash, reference.ParamHash, StringComparison.Ordinal);
 
         // Отметка по другому эталону не говорит ничего о годности под выбранный:
         // показывается, но без цвета вердикта.

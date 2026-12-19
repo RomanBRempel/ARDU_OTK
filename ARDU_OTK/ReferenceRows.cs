@@ -450,7 +450,7 @@ public static class ReferenceCaption
     }
 }
 
-/// <summary>Поле регулятора AM32 в разделе эталона: имя, offset, значение и «контролировать».</summary>
+/// <summary>Поле регулятора AM32 в наборе настроек сети: имя, offset, значение и «контролировать».</summary>
 public sealed class EscFieldRow
 {
     public EscFieldRow(int offset, byte value, bool controlled, bool canEdit)
@@ -477,6 +477,6 @@ public sealed class EscFieldRow
     /// <summary>Технолог отметил поле: тестер его сверяет и исправляет.</summary>
     public bool IsControlled { get; set; }
 
-    /// <summary>Флажок доступен: эталон ещё не записан в реестр.</summary>
+    /// <summary>Флажок доступен.</summary>
     public bool CanEdit { get; }
 }

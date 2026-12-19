@@ -4,7 +4,6 @@ using System.Globalization;
 using System.Linq;
 using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Store;
-using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Tester;
@@ -50,12 +49,6 @@ public sealed record TesterReference(
     /// <summary>Сколько расхождений тестер пишет в отметку, прежде чем свернуть остальные в <c>@more</c>.</summary>
     public const int MaxDetail = 30;
 
-    /// <summary>Поля раздела «Регулятор AM32» по возрастанию offset; пусто — раздела нет.</summary>
-    public IReadOnlyList<EscField> EscFields { get; init; } = [];
-
-    /// <summary>Минимальная версия AM32 раздела; пусто — не проверять.</summary>
-    public string EscFirmware { get; init; } = string.Empty;
-
     /// <summary>Собирает компактный эталон из эталона станции.</summary>
     public static TesterReference Build(CalibrationReference reference)
     {
@@ -80,19 +73,13 @@ public sealed record TesterReference(
             .Concat(roles.Rules.Select(static r => new TesterRule(r.Pattern.ToUpperInvariant(), r.Control != ParameterControl.Uncontrolled)))
             .ToArray();
 
-        // Отпечаток, а не хеш параметров: тестер пишет его в отметку, и по нему
-        // станция узнаёт эталон вместе с разделом регулятора.
         return new TesterReference(
             StationPrecheck.ReferenceKey(reference),
-            reference.Fingerprint,
+            reference.ParamHash,
             reference.Name,
             reference.Firmware.Trim(),
             parameters,
-            rules)
-        {
-            EscFields = reference.Esc?.Fields ?? [],
-            EscFirmware = reference.Esc?.MinFirmware ?? string.Empty,
-        };
+            rules);
     }
 
     /// <summary>

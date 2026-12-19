@@ -62,9 +62,10 @@ public sealed record PublishReferenceRequest(string PackageJson);
 public sealed class ReferencePackageHeader
 {
     /// <summary>
-    /// Версия формата, которую понимает эта сборка. Версия 2 — эталон с
-    /// разделом «Регулятор AM32» (поля <c>EscFirmware</c>, <c>EscFields</c>);
-    /// сервер хранит их в пакете как есть.
+    /// Версия формата, которую понимает эта сборка. Версию 2 (эталон с
+    /// разделом «Регулятор AM32», поля <c>EscFirmware</c>/<c>EscFields</c>)
+    /// выгружали выпуски 0.26–0.27; раздел из эталона убран (настройки AM32 —
+    /// отдельный набор сети), но такие пакеты по-прежнему принимаются.
     /// </summary>
     public const int SupportedVersion = 2;
 

@@ -81,7 +81,7 @@ void EscCheck::setChannelState(PrecheckPhase phase, const char *message) {
 
 bool EscCheck::hasReference() const {
     otk::Guard guard;
-    return store_->hasEscReference();
+    return store_->hasEscSettings();
 }
 
 void EscCheck::publish(const char *work) {
@@ -94,9 +94,9 @@ void EscCheck::publish(const char *work) {
         phase = channel_phase_;
         message = channel_message_;
     } else if (!has_ref) {
-        // Эталон без раздела регулятора — сверять не с чем (esc_read при этом работает).
+        // Набора настроек AM32 нет — сверять не с чем (esc_read при этом работает).
         phase = PrecheckPhase::ESC_ERROR;
-        message = "no ESC reference";
+        message = "no ESC settings";
     } else {
         switch (slots_.summary()) {
             case esc::SlotsSummary::CHECKING: phase = PrecheckPhase::ESC_CHECK; break;
@@ -256,7 +256,7 @@ void EscCheck::scanSlot(uint8_t slot, uint32_t now) {
         }
         doRead(slot, devinfo);
         // Снятый регулятор — образцовый: технолог работает с ним, и сверка не
-        // должна переписать его эталоном, пока он на линии.
+        // должна переписать его набором сети, пока он на линии.
         if (fresh) {
             slots_.finish(slot, esc::SlotState::SAMPLE, millis());
         }
@@ -344,19 +344,19 @@ void EscCheck::runCheck(uint8_t slot, const uint8_t devinfo[4]) {
         return;
     }
 
-    // Снимок эталона: дальше обмен без блокировки, а эталон могут заменить.
+    // Снимок набора: дальше обмен без блокировки, а набор могут заменить.
     std::vector<RefEscField> fields;
     String ref_fw, ref_id, ref_hash;
     {
         otk::Guard guard;
         fields = store_->escFields();
         ref_fw = store_->escFirmware();
-        ref_id = store_->refId();
-        ref_hash = store_->refHash();
+        ref_id = store_->escId();
+        ref_hash = store_->escHash();
         copyText(view_->esc_fw, sizeof(view_->esc_fw), versionText(block).c_str());
     }
 
-    // Версия ниже эталонной — расхождение: прошивку тестер не меняет. Настройки
+    // Версия ниже заданной в наборе — расхождение: прошивку тестер не меняет. Настройки
     // при этом всё равно сверяются и исправляются (решение 2026-12-18), итог — не годен.
     uint8_t ref_major = 0, ref_minor = 0;
     const bool old_fw = ref_fw.length() > 0 && esc::parseVersion(ref_fw.c_str(), ref_major, ref_minor) &&
@@ -455,8 +455,8 @@ void EscCheck::recordNotAm32(uint8_t slot, const uint8_t devinfo[4], const char 
     String ref_id, ref_hash;
     {
         otk::Guard guard;
-        ref_id = store_->refId();
-        ref_hash = store_->refHash();
+        ref_id = store_->escId();
+        ref_hash = store_->escHash();
     }
     slots_.begin(slot);
     saveRecord(slot, devinfo, String(), ref_id, ref_hash, detail, 0, 1);

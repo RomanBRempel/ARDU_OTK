@@ -6,7 +6,6 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using ARDU_OTK.Services.Fc;
-using ARDU_OTK.Shared.Esc;
 
 namespace ARDU_OTK.Services.Store;
 
@@ -47,16 +46,17 @@ public sealed class ReferencePackage
     /// Читатель отказывается от файла новее себя, а не разбирает его частично:
     /// неизвестное поле — это, скорее всего, новое правило контроля, и эталон
     /// без него будет тише и слабее исходного.
-    ///
-    /// Версия 2 — эталон с разделом «Регулятор AM32». Эталон без раздела
-    /// выгружается версией 1, как прежде: его по-прежнему принимают станции,
-    /// выпущенные до раздела. Эталон с разделом они отклоняют, а не теряют
-    /// раздел молча.
     /// </remarks>
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 1;
 
-    /// <summary>Версия выгрузки эталона без раздела регулятора.</summary>
-    public const int VersionWithoutEsc = 1;
+    /// <summary>
+    /// Наибольшая версия, которую сборка читает. Версия 2 — эталон с разделом
+    /// «Регулятор AM32» (выпуски 0.26–0.27). Раздел из эталона убран: настройки
+    /// AM32 — отдельный набор сети (<c>EscSettingsRecord</c>, решение
+    /// 2026-12-18), поэтому <see cref="EscFirmware"/> и <see cref="EscFields"/>
+    /// читаются и пропускаются — остальное содержимое пакета то же, что в версии 1.
+    /// </summary>
+    public const int ReadableVersion = 2;
 
     public int Version { get; set; } = CurrentVersion;
 
@@ -96,14 +96,13 @@ public sealed class ReferencePackage
 
     public List<ReferencePackageScript> Scripts { get; set; } = new();
 
-    /// <summary>Раздел «Регулятор AM32»: минимальная версия прошивки; пусто — не проверять.</summary>
-    public string EscFirmware { get; set; } = string.Empty;
+    /// <summary>Только у пакетов версии 2; не используется и не выгружается (см. <see cref="ReadableVersion"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EscFirmware { get; set; }
 
-    /// <summary>
-    /// Раздел «Регулятор AM32»: контролируемые байты строками <c>offset=value</c>
-    /// (<see cref="EscReferenceSection.FieldsText"/>). Пусто — раздела нет.
-    /// </summary>
-    public string EscFields { get; set; } = string.Empty;
+    /// <summary>Только у пакетов версии 2; не используется и не выгружается (см. <see cref="ReadableVersion"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EscFields { get; set; }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -121,7 +120,7 @@ public sealed class ReferencePackage
 
         return new ReferencePackage
         {
-            Version = reference.Esc is null ? VersionWithoutEsc : CurrentVersion,
+            Version = CurrentVersion,
             Name = reference.Name,
             Description = reference.Description,
             SourceName = reference.SourceName,
@@ -138,8 +137,6 @@ public sealed class ReferencePackage
             CreatedUtc = reference.CreatedUtc,
             ExportedBy = exportedBy,
             ExportedUtc = DateTimeOffset.UtcNow,
-            EscFirmware = reference.Esc?.MinFirmware ?? string.Empty,
-            EscFields = reference.Esc?.FieldsText() ?? string.Empty,
             Scripts = scripts
                 .OrderBy(static s => s.Path, StringComparer.Ordinal)
                 .Select(static s => new ReferencePackageScript
@@ -181,10 +178,10 @@ public sealed class ReferencePackage
             throw new InvalidDataException("Файл эталона пуст.");
         }
 
-        if (package.Version > CurrentVersion)
+        if (package.Version > ReadableVersion)
         {
             throw new InvalidDataException(
-                $"Файл эталона версии {package.Version}, эта сборка понимает {CurrentVersion}. "
+                $"Файл эталона версии {package.Version}, эта сборка понимает до {ReadableVersion}. "
               + "Обновите приложение: принять файл частично нельзя — неизвестные поля это, скорее всего, "
               + "новые правила контроля, и эталон без них окажется слабее исходного.");
         }
@@ -259,21 +256,8 @@ public sealed class ReferencePackage
             }
         }
 
-        try
-        {
-            _ = package.ReadEsc();
-        }
-        catch (FormatException ex)
-        {
-            throw new InvalidDataException("Раздел регулятора в файле эталона не разбирается: " + ex.Message, ex);
-        }
-
         return package;
     }
-
-    /// <summary>Раздел регулятора; <c>null</c> — его нет.</summary>
-    /// <exception cref="FormatException">Поля не разбираются.</exception>
-    public EscReferenceSection? ReadEsc() => EscReferenceSection.Parse(EscFirmware, EscFields);
 
     /// <summary>Готовит запись для реестра.</summary>
     /// <param name="name">Имя, под которым эталон ляжет в реестр: в базе оно уникально.</param>
@@ -315,7 +299,6 @@ public sealed class ReferencePackage
         {
             Firmware = Firmware,
             Roles = roles,
-            Esc = ReadEsc(),
             Scripts = Scripts
                 .Select(static s => ReferenceScript.FromBytes(
                     s.Path,
@@ -328,7 +311,6 @@ public sealed class ReferencePackage
     public string Describe() => string.Create(
         CultureInfo.InvariantCulture,
         $"«{Name}»: параметров {ParamCount}, скриптов {Scripts.Count}, "
-      + $"{(EscFields.Length == 0 ? string.Empty : "регулятор AM32, ")}"
       + $"{(Firmware.Length == 0 ? "прошивка не записана" : Firmware)}, "
       + $"завёл {CreatedBy} {CreatedUtc.ToLocalTime():dd.MM.yyyy}");
 }

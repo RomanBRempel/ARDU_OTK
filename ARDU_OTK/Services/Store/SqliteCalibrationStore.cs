@@ -7,7 +7,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ARDU_OTK.Services.Fc;
-using ARDU_OTK.Shared.Esc;
 using Microsoft.Data.Sqlite;
 
 namespace ARDU_OTK.Services.Store;
@@ -66,9 +65,10 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// сервисных бортов (<c>ServiceBoard</c>). v12 добавила режим тестера: отметки
     /// регуляторов (<c>Precheck.Mode = 'esc'</c>) и режим мастера (<c>TesterMode</c>).
     /// v13 добавила эталону раздел «Регулятор AM32» (<c>Reference.EscFirmware</c>,
-    /// <c>Reference.EscFields</c>).
+    /// <c>Reference.EscFields</c>). v14 убрала его: настройки AM32 — не часть
+    /// эталона, а отдельный набор сети (<c>EscSettings</c>, решение 2026-12-18).
     /// </remarks>
-    public const int SchemaVersion = 13;
+    public const int SchemaVersion = 14;
 
     // Формат меток времени: UTC, фиксированная ширина. Такой текст сравнивается
     // и сортируется лексикографически ровно как хронологически — на этом держатся
@@ -80,7 +80,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string VerdictAborted = "aborted";
 
     /// <summary>Литерал версии схемы. Обязан совпадать с <see cref="SchemaVersion"/>: PRAGMA не принимает параметр.</summary>
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 13;";
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 14;";
 
     /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
@@ -127,12 +127,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             RetiredUtc            TEXT,
             -- Ключ эталона в сети ОТК. NULL — эталон заведён на этом стенде до
             -- подключения к сети либо ещё не выпущен администратором.
-            NetworkId             TEXT,
-            -- Раздел «Регулятор AM32»: минимальная версия прошивки регулятора
-            -- (пусто — не проверять) и контролируемые байты строками
-            -- offset=value. Пустые поля — раздела нет.
-            EscFirmware           TEXT    NOT NULL DEFAULT '',
-            EscFields             TEXT    NOT NULL DEFAULT ''
+            NetworkId             TEXT
         );
 
         -- Настройки рабочего места: азимут стапеля, оператор, последний эталон.
@@ -901,7 +896,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
                p.ParamHash, p.ParamCount, p.HeadingVsJigDeg, p.InterCompassSpreadDeg,
                p.TransferMotorComp, p.CreatedBy, p.CreatedUtc, p.RetiredUtc,
                (SELECT COUNT(*) FROM Run r WHERE r.ReferenceId = p.Id) AS RunCount,
-               p.ParamRoles, p.Firmware, p.NetworkId, p.EscFirmware, p.EscFields
+               p.ParamRoles, p.Firmware, p.NetworkId
         FROM Reference p
         """;
 
@@ -1144,12 +1139,11 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
                 Name, NameNormalized, Description, SourceName, ParamFormat,
                 ParamText, ParamHash, ParamCount, HeadingVsJigDeg,
                 InterCompassSpreadDeg, TransferMotorComp, ParamRoles, Firmware,
-                CreatedBy, CreatedUtc, NetworkId, EscFirmware, EscFields)
+                CreatedBy, CreatedUtc, NetworkId)
             VALUES (
                 $name, $normalized, $description, $sourceName, $format,
                 $text, $hash, $paramCount, $heading,
-                $spread, $motorComp, $paramRoles, $firmware, $createdBy, $created, $networkId,
-                $escFirmware, $escFields);
+                $spread, $motorComp, $paramRoles, $firmware, $createdBy, $created, $networkId);
             """,
             ct,
             ("$name", name),
@@ -1167,9 +1161,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             ("$firmware", draft.Firmware ?? string.Empty),
             ("$createdBy", draft.CreatedBy?.Trim() ?? string.Empty),
             ("$created", createdUtc),
-            ("$networkId", networkId?.ToString()),
-            ("$escFirmware", draft.Esc?.MinFirmware ?? string.Empty),
-            ("$escFields", draft.Esc?.FieldsText() ?? string.Empty)).ConfigureAwait(false);
+            ("$networkId", networkId?.ToString())).ConfigureAwait(false);
 
         var referenceId = Convert.ToInt64(
             await ScalarAsync(connection, transaction, "SELECT last_insert_rowid();", ct).ConfigureAwait(false),
@@ -1526,25 +1518,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
         RunCount: reader.GetInt32(14))
     {
         NetworkId = reader.IsDBNull(17) ? null : Guid.Parse(reader.GetString(17)),
-        Esc = ReadEscSection(reader.GetString(1), reader.GetString(18), reader.GetString(19)),
     };
-
-    /// <summary>Раздел регулятора из столбцов эталона.</summary>
-    /// <exception cref="CalibrationStoreException">Поля не разбираются — база правилась снаружи.</exception>
-    private static EscReferenceSection? ReadEscSection(string name, string firmware, string fields)
-    {
-        try
-        {
-            return EscReferenceSection.Parse(firmware, fields);
-        }
-        catch (FormatException ex)
-        {
-            // Молча отбросить раздел значит выпустить эталон без проверки
-            // регуляторов, которую технолог в нём задал.
-            throw new CalibrationStoreException(
-                $"Раздел регулятора эталона «{name}» не разбирается: {ex.Message} База правилась снаружи.", ex);
-        }
-    }
 
     /// <summary>Только те поля эталона, которые нужны проверкам правки.</summary>
     private static async Task<(string Name, double HeadingVsJigDeg, double InterCompassSpreadDeg,
@@ -1793,6 +1767,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             10 => MigrateV10ToV11Sql,
             11 => MigrateV11ToV12Sql,
             12 => MigrateV12ToV13Sql,
+            13 => MigrateV13ToV14Sql,
             _ => throw new CalibrationStoreException(
                 $"Миграция схемы с версии {fromVersion} не реализована в этой сборке. " +
                 "Хранилище оставлено на последней исправной версии."),
@@ -1805,6 +1780,33 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             await CommitAsync(transaction, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// v13 → v14: настройки регуляторов AM32 — не раздел эталона, а отдельный
+    /// набор сети (<c>EscSettings</c>).
+    /// </summary>
+    /// <remarks>
+    /// Разделы эталонов не переносятся, а убираются (решение 2026-12-18): набор
+    /// сети снимается заново на экране «Регуляторы AM32». Отметки регуляторов,
+    /// сделанные по разделу, остаются как есть. 🔴 Литерал заморожен в форме версии 14.
+    /// </remarks>
+    private const string MigrateV13ToV14Sql = """
+        ALTER TABLE Reference DROP COLUMN EscFirmware;
+        ALTER TABLE Reference DROP COLUMN EscFields;
+
+        CREATE TABLE IF NOT EXISTS EscSettings (
+            Slot        INTEGER PRIMARY KEY CHECK (Slot = 1),
+            Id          TEXT    NOT NULL,
+            MinFirmware TEXT    NOT NULL,
+            Fields      TEXT    NOT NULL,
+            Note        TEXT    NOT NULL,
+            ChangedUtc  TEXT    NOT NULL,
+            ChangedBy   TEXT    NOT NULL,
+            Signature   TEXT    NOT NULL
+        );
+
+        PRAGMA user_version = 14;
+        """;
 
     /// <summary>
     /// v12 → v13: раздел эталона «Регулятор AM32».

@@ -23,7 +23,7 @@ namespace ARDU_OTK.Shared.Esc;
 /// <para>
 /// Байты 0–4 — версии и служебные: 2 (версия загрузчика) загрузчик подменяет
 /// сам, 3–4 — версия прошивки, она сверяется отдельно (минимальная версия
-/// эталона), а не побайтно. Мелодия (48–175) и CAN (176–191) по умолчанию не
+/// набора настроек), а не побайтно. Мелодия (48–175) и CAN (176–191) по умолчанию не
 /// контролируются.
 /// </para>
 /// </remarks>
@@ -108,7 +108,7 @@ public static class Am32Eeprom
         [.. Names.OrderBy(static p => p.Key).Select(static p => (p.Key, NamePrefix + p.Value))];
 
     /// <summary>
-    /// Поля, которые эталон контролирует по умолчанию: настройки 5–47 без
+    /// Поля, которые набор контролирует по умолчанию: настройки 5–47 без
     /// зарезервированных 15 и 16.
     /// </summary>
     public static IReadOnlyList<int> DefaultControlled { get; } =
@@ -124,7 +124,7 @@ public static class Am32Eeprom
     public static bool IsNamedSetting(int offset) =>
         offset is >= FirstSetting and <= LastSetting && Names.ContainsKey(offset);
 
-    /// <summary>Offset допустим для раздела эталона: не версии и не служебные байты 0–4.</summary>
+    /// <summary>Offset допустим для набора настроек: не версии и не служебные байты 0–4.</summary>
     public static bool IsControllable(int offset) => offset is >= FirstSetting and < Size;
 
     /// <summary>Версия прошивки в записи станции и тестера: <c>"2.18"</c>.</summary>
@@ -215,25 +215,31 @@ public readonly record struct EscField(int Offset, byte Value)
 }
 
 /// <summary>
-/// Раздел эталона «Регулятор AM32»: минимальная версия прошивки и контролируемые байты.
+/// Настройки регулятора AM32, по которым тестер проверяет регуляторы:
+/// минимальная версия прошивки и контролируемые байты.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Раздел есть, только если в нём есть хотя бы одно поле: тестеру уходит
-/// <c>esc</c> = число полей, и 0 у него означает «раздела нет».
+/// 🔴 Настройки — <b>не часть эталона борта</b> (решение 2026-12-18): регулятор
+/// проверяется до установки, отдельно от полётника. Набор один на сеть станций
+/// (<see cref="EscSettingsRecord"/>), уходит на тестеры отдельными командами
+/// <c>esc_begin</c>/<c>esc_items</c>/<c>esc_end</c>.
 /// </para>
 /// <para>
-/// 🔴 Отпечаток эталона (<see cref="Fingerprint"/>) — контракт с прошивкой
-/// тестера и с отметками в реестре: тестер его только хранит и пишет в
-/// отметку, а станция по нему узнаёт, каким эталоном проверяли.
+/// Набор есть, только если в нём есть хотя бы одно поле.
+/// </para>
+/// <para>
+/// 🔴 Отпечаток (<see cref="Hash"/>) — контракт с прошивкой тестера и с
+/// отметками в реестре: тестер его только хранит и пишет в отметку
+/// (<c>referenceHash</c>), а станция по нему узнаёт, по какому набору проверяли.
 /// </para>
 /// </remarks>
-public sealed class EscReferenceSection
+public sealed class EscSettings
 {
-    /// <summary>Метка формата раздела в отпечатке.</summary>
+    /// <summary>Метка формата набора в отпечатке.</summary>
     public const string FingerprintTag = "esc/1";
 
-    private EscReferenceSection(string minFirmware, IReadOnlyList<EscField> fields)
+    private EscSettings(string minFirmware, IReadOnlyList<EscField> fields)
     {
         MinFirmware = minFirmware;
         Fields = fields;
@@ -246,10 +252,10 @@ public sealed class EscReferenceSection
     public IReadOnlyList<EscField> Fields { get; }
 
     /// <summary>
-    /// Собирает и проверяет раздел. Пустой список полей — раздела нет, <c>null</c>.
+    /// Собирает и проверяет набор. Пустой список полей — набора нет, <c>null</c>.
     /// </summary>
     /// <exception cref="ArgumentException">Версия не разбирается, offset вне 5–191 или повторяется.</exception>
-    public static EscReferenceSection? Create(string? minFirmware, IEnumerable<EscField> fields)
+    public static EscSettings? Create(string? minFirmware, IEnumerable<EscField> fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
 
@@ -281,11 +287,11 @@ public sealed class EscReferenceSection
             }
         }
 
-        return list.Length == 0 ? null : new EscReferenceSection(version, list);
+        return list.Length == 0 ? null : new EscSettings(version, list);
     }
 
-    /// <summary>Раздел из прочитанного блока: значения выбранных offset и версия.</summary>
-    public static EscReferenceSection? FromImage(Am32EepromImage image, IEnumerable<int> offsets, string? minFirmware)
+    /// <summary>Набор из прочитанного блока: значения выбранных offset и версия.</summary>
+    public static EscSettings? FromImage(Am32EepromImage image, IEnumerable<int> offsets, string? minFirmware)
     {
         ArgumentNullException.ThrowIfNull(image);
         ArgumentNullException.ThrowIfNull(offsets);
@@ -297,10 +303,10 @@ public sealed class EscReferenceSection
         string.Join('\n', Fields.Select(static f => string.Create(CultureInfo.InvariantCulture, $"{f.Offset}={f.Value}")));
 
     /// <summary>
-    /// Разбирает хранимые поля (<see cref="FieldsText"/>). Пусто — раздела нет.
+    /// Разбирает хранимые поля (<see cref="FieldsText"/>). Пусто — набора нет.
     /// </summary>
-    /// <exception cref="FormatException">Текст не разбирается — база или файл правились снаружи.</exception>
-    public static EscReferenceSection? Parse(string? minFirmware, string? fieldsText)
+    /// <exception cref="FormatException">Текст не разбирается — база или передача испорчены.</exception>
+    public static EscSettings? Parse(string? minFirmware, string? fieldsText)
     {
         if (string.IsNullOrWhiteSpace(fieldsText))
         {
@@ -338,28 +344,20 @@ public sealed class EscReferenceSection
     }
 
     /// <summary>
-    /// Отпечаток эталона для тестера и отметки (<c>referenceHash</c>).
+    /// Отпечаток набора для тестера и отметки (<c>referenceHash</c>): SHA-256
+    /// (строчный hex) от <c>"esc/1\n" + minFirmware + "\n" + строки offset=value</c>.
     /// </summary>
-    /// <remarks>
-    /// Без раздела — <paramref name="paramHash"/> как есть: отпечатки всех
-    /// прежних эталонов и отметки по ним не меняются. С разделом — SHA-256
-    /// (строчный hex, как у хеша параметров) от
-    /// <c>paramHash + "\nesc/1\n" + minFirmware + "\n" + строки offset=value</c>.
-    /// </remarks>
-    public static string Fingerprint(string paramHash, EscReferenceSection? section)
+    public string Hash
     {
-        ArgumentNullException.ThrowIfNull(paramHash);
-        if (section is null)
+        get
         {
-            return paramHash;
+            var text = FingerprintTag + "\n" + MinFirmware + "\n" + FieldsText();
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
         }
-
-        var text = paramHash + "\n" + FingerprintTag + "\n" + section.MinFirmware + "\n" + section.FieldsText();
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     }
 
-    /// <summary>Разделы равны по содержимому.</summary>
-    public static bool SameContent(EscReferenceSection? a, EscReferenceSection? b) =>
+    /// <summary>Наборы равны по содержимому.</summary>
+    public static bool SameContent(EscSettings? a, EscSettings? b) =>
         a is null || b is null
             ? a is null && b is null
             : a.MinFirmware == b.MinFirmware && a.Fields.SequenceEqual(b.Fields);

@@ -90,58 +90,124 @@ public sealed class EscTests
     }
 
     [Fact]
-    public void Section_is_sorted_and_round_trips_through_text()
+    public void Settings_are_sorted_and_round_trip_through_text()
     {
-        var section = EscReferenceSection.Create(" 2.18 ", [new EscField(26, 55), new EscField(17, 1)])!;
+        var settings = EscSettings.Create(" 2.18 ", [new EscField(26, 55), new EscField(17, 1)])!;
 
-        Assert.Equal("2.18", section.MinFirmware);
-        Assert.Equal([17, 26], section.Fields.Select(static f => f.Offset));
-        Assert.Equal("17=1\n26=55", section.FieldsText());
-        Assert.True(EscReferenceSection.SameContent(section, EscReferenceSection.Parse("2.18", section.FieldsText())));
-        Assert.Equal("ESC.motor_kv", section.Fields[1].Name);
+        Assert.Equal("2.18", settings.MinFirmware);
+        Assert.Equal([17, 26], settings.Fields.Select(static f => f.Offset));
+        Assert.Equal("17=1\n26=55", settings.FieldsText());
+        Assert.True(EscSettings.SameContent(settings, EscSettings.Parse("2.18", settings.FieldsText())));
+        Assert.Equal("ESC.motor_kv", settings.Fields[1].Name);
     }
 
     [Fact]
-    public void Empty_section_is_no_section_and_bad_sections_are_refused()
+    public void Empty_settings_are_none_and_bad_settings_are_refused()
     {
-        Assert.Null(EscReferenceSection.Create("2.18", []));
-        Assert.Null(EscReferenceSection.Parse("2.18", ""));
-        Assert.Throws<ArgumentException>(() => EscReferenceSection.Create("", [new EscField(3, 2)]));
-        Assert.Throws<ArgumentException>(() => EscReferenceSection.Create("", [new EscField(192, 0)]));
-        Assert.Throws<ArgumentException>(() => EscReferenceSection.Create("", [new EscField(26, 1), new EscField(26, 2)]));
-        Assert.Throws<ArgumentException>(() => EscReferenceSection.Create("2.x", [new EscField(26, 1)]));
-        Assert.Throws<FormatException>(() => EscReferenceSection.Parse("", "26=300"));
-    }
-
-    [Fact]
-    public void Fingerprint_without_section_is_param_hash()
-    {
-        Assert.Equal(ParamHash, EscReferenceSection.Fingerprint(ParamHash, null));
+        Assert.Null(EscSettings.Create("2.18", []));
+        Assert.Null(EscSettings.Parse("2.18", ""));
+        Assert.Throws<ArgumentException>(() => EscSettings.Create("", [new EscField(3, 2)]));
+        Assert.Throws<ArgumentException>(() => EscSettings.Create("", [new EscField(192, 0)]));
+        Assert.Throws<ArgumentException>(() => EscSettings.Create("", [new EscField(26, 1), new EscField(26, 2)]));
+        Assert.Throws<ArgumentException>(() => EscSettings.Create("2.x", [new EscField(26, 1)]));
+        Assert.Throws<FormatException>(() => EscSettings.Parse("", "26=300"));
     }
 
     /// <summary>Правило отпечатка — контракт: тестер хранит его, отметки несут его в referenceHash.</summary>
     [Fact]
-    public void Fingerprint_with_section_is_sha256_of_fixed_text()
+    public void Hash_is_sha256_of_fixed_text()
     {
-        var section = EscReferenceSection.Create("2.18", [new EscField(26, 55), new EscField(17, 1)]);
+        var settings = EscSettings.Create("2.18", [new EscField(26, 55), new EscField(17, 1)])!;
         var expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            ParamHash + "\nesc/1\n2.18\n17=1\n26=55"))).ToLowerInvariant();
+            "esc/1\n2.18\n17=1\n26=55"))).ToLowerInvariant();
 
-        var fingerprint = EscReferenceSection.Fingerprint(ParamHash, section);
-
-        Assert.Equal(expected, fingerprint);
-        Assert.Equal(64, fingerprint.Length);
-        Assert.NotEqual(fingerprint, EscReferenceSection.Fingerprint(ParamHash, EscReferenceSection.Create("2.18", [new EscField(17, 1), new EscField(26, 56)])));
-        Assert.NotEqual(fingerprint, EscReferenceSection.Fingerprint(ParamHash, EscReferenceSection.Create("", [new EscField(17, 1), new EscField(26, 55)])));
+        Assert.Equal(expected, settings.Hash);
+        Assert.Equal(64, settings.Hash.Length);
+        Assert.NotEqual(settings.Hash, EscSettings.Create("2.18", [new EscField(17, 1), new EscField(26, 56)])!.Hash);
+        Assert.NotEqual(settings.Hash, EscSettings.Create("", [new EscField(17, 1), new EscField(26, 55)])!.Hash);
     }
 
     [Fact]
-    public void Fingerprint_without_min_version_keeps_empty_line()
+    public void Hash_without_min_version_keeps_empty_line()
     {
-        var section = EscReferenceSection.Create("", [new EscField(26, 55)]);
+        var settings = EscSettings.Create("", [new EscField(26, 55)])!;
         var expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            ParamHash + "\nesc/1\n\n26=55"))).ToLowerInvariant();
-        Assert.Equal(expected, EscReferenceSection.Fingerprint(ParamHash, section));
+            "esc/1\n\n26=55"))).ToLowerInvariant();
+        Assert.Equal(expected, settings.Hash);
+    }
+
+    private static readonly byte[] NetworkKey = Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray();
+
+    private static EscSettingsRecord Revision(string fields, DateTimeOffset at, string by = "station-a") => new(
+        Guid.Parse("11111111-2222-3333-4444-555555555555"),
+        "2.18",
+        fields,
+        "AM32 35A",
+        at,
+        by,
+        string.Empty);
+
+    [Fact]
+    public void Network_settings_are_signed_and_tampering_is_refused()
+    {
+        var at = new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero);
+        var signed = Revision("17=1\n26=55", at).Sign(NetworkKey);
+
+        Assert.True(signed.IsAcceptable(NetworkKey));
+        Assert.False(signed.IsAcceptable(new byte[32]));
+        Assert.False((signed with { FieldsText = "17=1\n26=56" }).IsAcceptable(NetworkKey));
+        Assert.False(Revision("17=1\n26=55", at).IsAcceptable(NetworkKey));
+
+        // Поля, которые не разбираются, тестерам не отдать — такая редакция не принимается.
+        Assert.False(Revision("26=300", at).Sign(NetworkKey).IsAcceptable(NetworkKey));
+        Assert.False(Revision("26=55\n17=1", at).Sign(NetworkKey).IsAcceptable(NetworkKey));
+    }
+
+    [Fact]
+    public void Later_revision_wins_and_json_round_trips()
+    {
+        var at = new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero);
+        var older = Revision("26=55", at).Sign(NetworkKey);
+        var newer = Revision("", at.AddSeconds(1)).Sign(NetworkKey);
+        var sameTimeOtherStation = Revision("26=55", at, "station-b").Sign(NetworkKey);
+
+        Assert.True(newer.IsNewerThan(older));
+        Assert.False(older.IsNewerThan(newer));
+        Assert.True(sameTimeOtherStation.IsNewerThan(older));
+
+        var back = EscSettingsRecord.FromJson(System.Text.Json.Nodes.JsonNode.Parse(newer.ToJson().ToJsonString()));
+        Assert.Equal(newer, back);
+        Assert.True(back!.IsCleared);
+        Assert.Null(back.Settings);
+    }
+
+    [Fact]
+    public void Tester_gets_revision_id_and_settings_hash_or_nothing()
+    {
+        var at = new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero);
+        var record = Revision("17=1\n26=55", at);
+
+        var (id, hash, count) = EscSettingsRecord.ForTester(record);
+        Assert.Equal("11111111-2222-3333-4444-555555555555", id);
+        Assert.Equal(record.Settings!.Hash, hash);
+        Assert.Equal(2, count);
+
+        Assert.Equal((string.Empty, string.Empty, 0), EscSettingsRecord.ForTester(null));
+        Assert.Equal((string.Empty, string.Empty, 0), EscSettingsRecord.ForTester(Revision("", at)));
+    }
+
+    [Fact]
+    public void Station_digest_without_settings_is_unchanged()
+    {
+        var vector = new Dictionary<string, long> { ["node"] = 3 };
+        var at = new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(
+            PrecheckSync.Digest(vector, [], []),
+            PrecheckSync.Digest(vector, [], [], null));
+        Assert.NotEqual(
+            PrecheckSync.Digest(vector, [], []),
+            PrecheckSync.Digest(vector, [], [], Revision("26=55", at).Sign(NetworkKey)));
     }
 
     private static PrecheckRecord EscSample() => new(

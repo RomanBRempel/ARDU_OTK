@@ -134,10 +134,8 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
         }
         store_->syncTime(unix_ms);
     } else if (cmd == "ref_begin") {
-        // esc / escFw — раздел «Регулятор AM32»; старая станция их не шлёт: раздела нет.
         if (!store_->beginReference(req["id"] | "", req["hash"] | "", req["name"] | "", req["firmware"] | "",
-                                    req["params"] | 0u, req["rules"] | 0u, req["esc"] | 0u, req["escFw"] | "",
-                                    error)) {
+                                    req["params"] | 0u, req["rules"] | 0u, error)) {
             fail(resp, error);
         }
     } else if (cmd == "ref_params") {
@@ -160,9 +158,15 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
             received++;
         }
         resp["received"] = received;
-    } else if (cmd == "ref_esc") {
-        // Поля регулятора: [[offset, value], …], до 32 за кадр. received — сколько
-        // принято всего с ref_begin (повтор кадра не удваивает счёт).
+    } else if (cmd == "esc_begin") {
+        // Набор настроек регуляторов AM32 сети — отдельно от эталона; действует
+        // только целиком (esc_end). Пустой id и count 0 — набор очищен.
+        if (!store_->beginEscSettings(req["id"] | "", req["hash"] | "", req["fw"] | "", req["count"] | 0u, error)) {
+            fail(resp, error);
+        }
+    } else if (cmd == "esc_items") {
+        // Поля набора: [[offset, value], …], до 32 за кадр. received — сколько
+        // принято всего с esc_begin (повтор кадра не удваивает счёт).
         JsonArray items = req["items"].as<JsonArray>();
         if (items.size() > 32) {
             fail(resp, "полей регулятора — не больше 32 за кадр");
@@ -180,6 +184,13 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
             }
         }
         resp["received"] = received;
+    } else if (cmd == "esc_end") {
+        if (!store_->commitEscSettings(error)) {
+            fail(resp, error);
+            return;
+        }
+        resp["id"] = store_->escId();
+        resp["count"] = static_cast<uint32_t>(store_->escFields().size());
     } else if (cmd == "esc_read") {
         cmdEscRead(resp);
     } else if (cmd == "ref_end") {
@@ -189,7 +200,6 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
         }
         resp["params"] = static_cast<uint32_t>(store_->params().size());
         resp["rules"] = static_cast<uint32_t>(store_->rules().size());
-        resp["esc"] = static_cast<uint32_t>(store_->escFields().size());
     } else if (cmd == "svc_begin") {
         // Список сервисных бортов — как эталон: действует только целиком (svc_end).
         if (!store_->beginServiceList(req["hash"] | "", req["count"] | 0u, error)) {
@@ -327,10 +337,11 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     // Есть поле — прошивка понимает команду mode.
     resp["mode"] = store_->mode();
     resp["modeSetAt"] = store_->modeSetAt();
-    // Функции сверх протокола: "esc" — тестер программирует регуляторы AM32
-    // (ref_esc, esc_read). Станция без "esc" здесь регуляторы тестеру не шлёт.
+    // Функции сверх протокола: "escset" — тестер программирует регуляторы AM32
+    // по набору сети (esc_begin/esc_items/esc_end, esc_read, поле esc ниже).
+    // "esc" (0.24–0.25, раздел в эталоне) больше не объявляется.
     JsonArray features = resp["features"].to<JsonArray>();
-    features.add("esc");
+    features.add("escset");
     resp["fw"] = TESTER_FW_VERSION;
     resp["keySet"] = store_->hasKey();
     resp["transport"] = store_->transport();
@@ -343,6 +354,13 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     service["hash"] = store_->serviceHash();
     service["count"] = static_cast<uint32_t>(store_->serviceCount());
 
+    // Набор настроек регуляторов AM32: станция сверяет id и hash.
+    JsonObject esc = resp["esc"].to<JsonObject>();
+    esc["id"] = store_->escId();
+    esc["hash"] = store_->escHash();
+    esc["count"] = static_cast<uint32_t>(store_->escFields().size());
+    esc["fw"] = store_->escFirmware();
+
     if (store_->hasReference()) {
         JsonObject ref = resp["reference"].to<JsonObject>();
         ref["id"] = store_->refId();
@@ -351,8 +369,6 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
         ref["firmware"] = store_->refFirmware();
         ref["params"] = static_cast<uint32_t>(store_->params().size());
         ref["rules"] = static_cast<uint32_t>(store_->rules().size());
-        ref["esc"] = static_cast<uint32_t>(store_->escFields().size());
-        ref["escFw"] = store_->escFirmware();
     } else {
         resp["reference"] = nullptr;
     }

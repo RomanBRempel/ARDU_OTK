@@ -535,7 +535,7 @@ public sealed partial class TesterPage : Page
         {
             var sameReference = reference is not null
                 && StationPrecheck.ReferenceKey(reference) == row.ReferenceId
-                && row.ReferenceHash == reference.Fingerprint;
+                && row.ReferenceHash == reference.ParamHash;
             TesterTransport? transport = mode switch
             {
                 "" => null,
@@ -610,8 +610,8 @@ public sealed partial class TesterPage : Page
                 row.SetInfo(info);
                 var modeNote = info.Mode != modeBefore ? "; режим " + TesterModes.Caption(info.Mode) : string.Empty;
 
-                // Эталон загружен, но раздел регулятора тестер не принял: прошивка без регуляторов.
-                if (TesterService.EscWarning(changes.Reference, info) is { } escWarning)
+                // Настройки AM32 сети заданы, а прошивка тестера их не принимает.
+                if (TesterService.EscWarning(await _services.LoadEscSettingsAsync(), info) is { } escWarning)
                 {
                     modeNote += "; " + escWarning;
                 }

@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using ARDU_OTK.Services.Fc;
-using ARDU_OTK.Shared.Esc;
 
 namespace ARDU_OTK.Services.Store;
 
@@ -82,27 +81,6 @@ public sealed record CalibrationReference(
     /// администратором сети не выпускался.
     /// </summary>
     public Guid? NetworkId { get; init; }
-
-    /// <summary>
-    /// Раздел «Регулятор AM32»; <c>null</c> — эталон регуляторы не проверяет.
-    /// </summary>
-    /// <remarks>
-    /// Часть содержимого эталона наравне с параметрами и скриптами: неизменяем
-    /// после заведения и входит в <see cref="Fingerprint"/>.
-    /// </remarks>
-    public EscReferenceSection? Esc { get; init; }
-
-    /// <summary>
-    /// Отпечаток эталона для тестера и отметок предпроверки: без раздела
-    /// регулятора — <see cref="ParamHash"/>, с разделом — см.
-    /// <see cref="EscReferenceSection.Fingerprint"/>.
-    /// </summary>
-    /// <remarks>
-    /// 🔴 Отметку с эталоном сопоставляют только по нему, не по
-    /// <see cref="ParamHash"/>: у эталонов с одинаковыми параметрами и разными
-    /// разделами регулятора хеш параметров один.
-    /// </remarks>
-    public string Fingerprint => EscReferenceSection.Fingerprint(ParamHash, Esc);
 
     /// <summary>Эталон выведен из обращения: выбрать его для нового прогона нельзя.</summary>
     public bool IsRetired => RetiredUtc.HasValue;
@@ -209,9 +187,6 @@ public sealed record NewCalibrationReference(
     /// состояние, а не незаполненное поле.
     /// </summary>
     public IReadOnlyList<ReferenceScript> Scripts { get; init; } = Array.Empty<ReferenceScript>();
-
-    /// <summary>Раздел «Регулятор AM32»; <c>null</c> — регуляторы эталоном не проверяются.</summary>
-    public EscReferenceSection? Esc { get; init; }
 }
 
 /// <summary>

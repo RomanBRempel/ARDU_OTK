@@ -16,8 +16,8 @@ struct RefRule {
     bool controlled;
 };
 
-// Контролируемый байт EEPROM регулятора AM32 из раздела «Регулятор» эталона:
-// смещение в EEprom_t (0..191) и значение. Имена полей тестер знает сам (esc_frames.h).
+// Контролируемый байт EEPROM регулятора AM32 из набора настроек сети
+// (не часть эталона борта, решение 2026-12-18): смещение в EEprom_t (0..191) и значение. Имена полей тестер знает сам (esc_frames.h).
 struct RefEscField {
     uint8_t offset;
     uint8_t value;
@@ -37,7 +37,7 @@ struct QueuedRecord {
     String masterName;
     // Вид проверки (PrecheckModes на станции): "params" — сверка с эталоном,
     // "service" — сервисная проверка GPS и компаса без эталона, "esc" —
-    // регулятор AM32 по разделу «Регулятор» эталона.
+    // регулятор AM32 по набору настроек сети.
     String mode = "params";
     int8_t gps = -1;      // итог сервисной проверки: 1 — есть, 0 — нет, -1 — не проверялся
     int8_t compass = -1;
@@ -60,23 +60,31 @@ public:
     const String &refFirmware() const { return ref_firmware_; }
     const std::vector<RefParam> &params() const { return params_; }
     const std::vector<RefRule> &rules() const { return rules_; }
-    /// Раздел «Регулятор AM32»: контролируемые байты EEPROM по возрастанию смещения
-    /// и наименьшая версия AM32 ("2.18"; пусто — версию не проверять).
-    const std::vector<RefEscField> &escFields() const { return esc_fields_; }
-    const String &escFirmware() const { return esc_fw_; }
-    /// Раздел регулятора есть: эталон годится для режима ESC.
-    bool hasEscReference() const { return has_reference_ && (!esc_fields_.empty() || esc_fw_.length() > 0); }
-
-    /// esc — число полей регулятора (0 — раздела нет), esc_fw — "major.minor" или пусто.
     bool beginReference(const char *id, const char *hash, const char *name, const char *firmware,
-                        uint32_t params, uint32_t rules, uint32_t esc, const char *esc_fw, String &error);
+                        uint32_t params, uint32_t rules, String &error);
     bool appendParam(const char *name, const char *bits_hex, String &error);
     bool appendRule(const char *pattern, bool controlled, String &error);
-    /// Поле регулятора. Повтор того же поля с тем же значением (станция повторила
+    bool commitReference(String &error);
+
+    // --- Настройки регуляторов AM32 ---
+    // Действующий набор сети (EscSettingsRecord на станции), отдельно от эталона
+    // борта: id — редакция, hash — EscSettings.Hash станции, оба попадают в отметку.
+    const String &escId() const { return esc_id_; }
+    const String &escHash() const { return esc_hash_; }
+    /// Контролируемые байты EEPROM по возрастанию смещения.
+    const std::vector<RefEscField> &escFields() const { return esc_fields_; }
+    /// Наименьшая версия AM32 ("2.18"; пусто — версию не проверять).
+    const String &escFirmware() const { return esc_fw_; }
+    /// Набор есть: режиму ESC есть с чем сверять.
+    bool hasEscSettings() const { return esc_id_.length() > 0 && (!esc_fields_.empty() || esc_fw_.length() > 0); }
+    /// Набор действует только целиком (commitEscSettings). Пустой id и count 0 —
+    /// набор в сети очищен: тестер остаётся без набора.
+    bool beginEscSettings(const char *id, const char *hash, const char *fw, uint32_t count, String &error);
+    /// Поле набора. Повтор того же поля с тем же значением (станция повторила
     /// кадр, ответ потерялся) пропускается. received — сколько полей принято всего.
     bool appendEscField(int32_t offset, int32_t value, uint32_t &received, String &error);
     uint32_t escUploaded() const { return upload_esc_; }
-    bool commitReference(String &error);
+    bool commitEscSettings(String &error);
 
     // --- Сервисные борта ---
     // Список UID полётников в сервисе от станции (ServiceBoardRecord.ActiveUids):
@@ -146,14 +154,19 @@ public:
 private:
     bool loadReference();
     void loadServiceList();
+    void loadEscSettings();
     static bool readRecord(File &f, QueuedRecord &rec);
 
     bool has_reference_ = false;
     String ref_id_, ref_hash_, ref_name_, ref_firmware_;
     std::vector<RefParam> params_;
     std::vector<RefRule> rules_;
+
+    String esc_id_, esc_hash_, esc_fw_;
     std::vector<RefEscField> esc_fields_;
-    String esc_fw_;
+    // Незавершённая загрузка набора регулятора.
+    bool esc_upload_ = false;
+    String upload_esc_id_, upload_esc_hash_, upload_esc_fw_;
 
     String svc_hash_;
     std::vector<String> svc_uids_;   // по возрастанию, побайтово — поиск двоичный

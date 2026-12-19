@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Tester;
@@ -214,16 +215,11 @@ public sealed class TesterService
 
                 if (compact is not null)
                 {
-                    if (EscWarning(changes.Reference, info) is { } warning)
-                    {
-                        LogLine?.Invoke(this, "[ARDU_OTK] " + warning);
-                        progress?.Report(warning);
-                    }
-
-                    await client.LoadReferenceAsync(compact, progress, c, withEsc: info.SupportsEsc).ConfigureAwait(false);
+                    await client.LoadReferenceAsync(compact, progress, c).ConfigureAwait(false);
                 }
 
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureEscSettingsAsync(client, info, progress, c).ConfigureAwait(false);
 
                 // Смена мастера обнуляет время режима в тестере: режим берётся по новому мастеру.
                 if (changes.Master is not null)
@@ -238,7 +234,7 @@ public sealed class TesterService
     }
 
     /// <summary>
-    /// Досылает тестеру список сервисных бортов и режим его мастера, если они
+    /// Досылает тестеру список сервисных бортов, настройки регуляторов AM32 и режим его мастера, если они
     /// отличаются от того, что знает станция. Для тестера в Wi‑Fi станция делает
     /// это сама, увидев в его сигнале другой отпечаток списка
     /// (<see cref="ARDU_OTK.Services.Sync.NetworkTester.ServiceHash"/>) или режим
@@ -254,8 +250,9 @@ public sealed class TesterService
                 var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
                 var list = await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
+                var esc = await EnsureEscSettingsAsync(client, info, null, c).ConfigureAwait(false);
                 var mode = await EnsureModeAsync(client, info, null, c).ConfigureAwait(false);
-                return list || mode;
+                return list || esc || mode;
             },
             ct);
 
@@ -295,20 +292,55 @@ public sealed class TesterService
     }
 
     /// <summary>
-    /// Предупреждение оператору: в эталоне есть раздел регулятора, а прошивка
-    /// тестера регуляторы не программирует. Эталон при этом грузится — без
-    /// раздела. <c>null</c> — предупреждать не о чем.
+    /// Предупреждение оператору: в сети заданы настройки регуляторов AM32, а
+    /// прошивка тестера их не принимает (нет признака <c>escset</c>).
+    /// <c>null</c> — предупреждать не о чем.
     /// </summary>
-    public static string? EscWarning(CalibrationReference? reference, TesterInfo info)
+    public static string? EscWarning(EscSettingsRecord? settings, TesterInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
-        return reference?.Esc is not null && !info.SupportsEsc
-            ? "тестер не программирует регуляторы: раздел «Регулятор AM32» не загружен, обновите прошивку тестера"
+        return settings is { IsCleared: false } && !info.SupportsEsc
+            ? "тестер не проверяет регуляторы по настройкам AM32 сети: обновите прошивку тестера"
             : null;
     }
 
+    /// <summary>Что должно стоять на тестерах: ключ редакции настроек AM32 сети, отпечаток и число полей.</summary>
+    public async Task<(string Id, string Hash, int Count)> GetEscSettingsForTesterAsync(CancellationToken ct = default) =>
+        EscSettingsRecord.ForTester(await _store.GetEscSettingsAsync(ct).ConfigureAwait(false));
+
     /// <summary>
-    /// Снимает блок настроек с регулятора на линии тестера — для раздела эталона.
+    /// 🔴 Настройки регуляторов AM32 доезжают до тестера при каждом сеансе с ним,
+    /// как список сервисных: тестер со старым набором проверил бы регуляторы не
+    /// по тем настройкам, что сейчас действуют в сети.
+    /// </summary>
+    private async Task<bool> EnsureEscSettingsAsync(
+        TesterClient client, TesterInfo info, IProgress<string>? progress, CancellationToken ct)
+    {
+        var record = await _store.GetEscSettingsAsync(ct).ConfigureAwait(false);
+        if (!info.SupportsEsc || info.EscSettings is null)
+        {
+            if (EscWarning(record, info) is { } warning)
+            {
+                LogLine?.Invoke(this, "[ARDU_OTK] " + info.DisplayName + ": " + warning);
+                progress?.Report(warning);
+            }
+
+            return false;
+        }
+
+        var (id, hash, count) = EscSettingsRecord.ForTester(record);
+        if (info.EscSettings.Id == id && info.EscSettings.Hash == hash && info.EscSettings.Count == count)
+        {
+            return false;
+        }
+
+        progress?.Report("настройки регуляторов AM32");
+        await client.LoadEscSettingsAsync(record, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Снимает блок настроек с регулятора на линии тестера — образец для настроек AM32 сети.
     /// </summary>
     /// <remarks>
     /// Тестер не в режиме ESC переключается в него на время чтения и
@@ -406,6 +438,7 @@ public sealed class TesterService
                 var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureEscSettingsAsync(client, info, progress, c).ConfigureAwait(false);
                 await EnsureModeAsync(client, info, progress, c).ConfigureAwait(false);
 
                 int accepted = 0, duplicates = 0, rejected = 0;

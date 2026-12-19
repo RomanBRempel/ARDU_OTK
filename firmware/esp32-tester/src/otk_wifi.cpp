@@ -219,6 +219,7 @@ void OtkWifi::sendProbe() {
     // Отпечаток списка сервисных бортов: не совпал со списком сети — станция
     // сама дошлёт новый (AppServices.PushServiceListsAsync).
     doc["svc"] = store_->serviceHash();
+    doc["escId"] = store_->escId();
     doc["svcCount"] = static_cast<uint32_t>(store_->serviceCount());
     precheck_->describe(doc["check"].to<JsonObject>());
     String text;

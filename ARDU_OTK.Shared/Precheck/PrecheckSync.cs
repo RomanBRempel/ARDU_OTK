@@ -72,6 +72,18 @@ public static class PrecheckSync
         IEnumerable<ServiceBoardRecord> serviceBoards) =>
         Digest(vector, masters) + ServiceBoardRecord.Fingerprint(serviceBoards);
 
+    /// <summary>
+    /// Отпечаток станции в маяке вместе с действующими настройками регуляторов
+    /// AM32. Набора нет — отпечаток тот же, что без него: сеть без настроек
+    /// регуляторов совместима со станциями прежних выпусков.
+    /// </summary>
+    public static string Digest(
+        IReadOnlyDictionary<string, long> vector,
+        IEnumerable<MasterRecord> masters,
+        IEnumerable<ServiceBoardRecord> serviceBoards,
+        ARDU_OTK.Shared.Esc.EscSettingsRecord? escSettings) =>
+        Digest(vector, masters, serviceBoards) + ARDU_OTK.Shared.Esc.EscSettingsRecord.Fingerprint(escSettings);
+
     /// <summary>Отпечаток версионного вектора: совпал — обмениваться нечем.</summary>
     public static string Digest(IReadOnlyDictionary<string, long> vector)
     {

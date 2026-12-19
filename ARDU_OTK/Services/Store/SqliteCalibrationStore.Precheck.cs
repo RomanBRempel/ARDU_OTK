@@ -76,6 +76,19 @@ public sealed partial class SqliteCalibrationStore
             Signature  TEXT    NOT NULL
         );
 
+        -- Действующие настройки регуляторов AM32 сети (EscSettingsRecord):
+        -- одна редакция, Slot всегда 1. Fields пусто — набор очищен.
+        CREATE TABLE IF NOT EXISTS EscSettings (
+            Slot        INTEGER PRIMARY KEY CHECK (Slot = 1),
+            Id          TEXT    NOT NULL,
+            MinFirmware TEXT    NOT NULL,
+            Fields      TEXT    NOT NULL,
+            Note        TEXT    NOT NULL,
+            ChangedUtc  TEXT    NOT NULL,
+            ChangedBy   TEXT    NOT NULL,
+            Signature   TEXT    NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS Master (
             Id         TEXT    PRIMARY KEY,
             Code       TEXT    NOT NULL,

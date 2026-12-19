@@ -98,9 +98,7 @@ public static class StationPrecheck
             PrecheckSources.Station,
             deviceId,
             ReferenceKey(reference),
-            // Отпечаток эталона, как у отметок тестера: по нему отметку
-            // сопоставляют с эталоном (без раздела регулятора — хеш параметров).
-            reference.Fingerprint,
+            reference.ParamHash,
             boardFirmware?.Trim() ?? string.Empty,
             string.Empty,
             mismatches.Count == 0 ? PrecheckVerdicts.Pass : PrecheckVerdicts.Fail,

@@ -7,6 +7,7 @@ using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Fc.Mavlink;
 using ARDU_OTK.Services.Network;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Erp;
 using ARDU_OTK.Shared.Precheck;
 
@@ -46,11 +47,13 @@ public sealed class AppServices
         Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
         Sync.MastersChanged += (_, _) => MastersChanged?.Invoke(this, EventArgs.Empty);
         Sync.ServiceBoardsChanged += (_, _) => ServiceBoardsChanged?.Invoke(this, EventArgs.Empty);
+        Sync.EscSettingsChanged += (_, _) => EscSettingsChanged?.Invoke(this, EventArgs.Empty);
 
-        // Список сервисных бортов и режим мастера доезжают до тестеров в Wi‑Fi
-        // сами: при смене списка или режима и когда тестер в сигнале о себе
-        // называет другой отпечаток или режим.
+        // Список сервисных бортов, настройки регуляторов AM32 и режим мастера
+        // доезжают до тестеров в Wi‑Fi сами: при их смене и когда тестер в
+        // сигнале о себе называет другой отпечаток, набор или режим.
         ServiceBoardsChanged += (_, _) => PushTesterSettingsSoon();
+        EscSettingsChanged += (_, _) => PushTesterSettingsSoon();
         TesterModesChanged += (_, _) => PushTesterSettingsSoon();
         Sync.TestersChanged += (_, _) => PushTesterSettingsSoon();
 
@@ -351,6 +354,31 @@ public sealed class AppServices
         return saved;
     }
 
+    /// <summary>Настройки регуляторов AM32 сети изменились: здесь или пришли с соседней станции.</summary>
+    public event EventHandler? EscSettingsChanged;
+
+    public Task<EscSettingsRecord?> LoadEscSettingsAsync() => Task.Run(() => Store.GetEscSettingsAsync());
+
+    /// <summary>
+    /// Новые настройки регуляторов AM32 сети (<c>null</c> — очистить: регуляторы
+    /// не проверяются). Редакция подписывается ключом сети, расходится по
+    /// станциям и доезжает до тестеров.
+    /// </summary>
+    public async Task<EscSettingsRecord> SaveEscSettingsAsync(EscSettings? settings, string note, CancellationToken ct = default)
+    {
+        if (!Network.CanManageServiceBoards)
+        {
+            throw new UnauthorizedAccessException("Настройки регуляторов AM32 ведёт вошедший пользователь сети.");
+        }
+
+        var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
+        var key = PrecheckSignature.DeriveKey(network.NetworkCode);
+        var saved = await Task.Run(() => Store.SaveEscSettingsAsync(settings, note, key, ct), ct).ConfigureAwait(false);
+        EscSettingsChanged?.Invoke(this, EventArgs.Empty);
+        Sync.Nudge();
+        return saved;
+    }
+
     private readonly SemaphoreSlim _settingsPush = new(1, 1);
     private readonly Dictionary<string, DateTimeOffset> _servicePushAttempts = new(StringComparer.OrdinalIgnoreCase);
 
@@ -419,14 +447,16 @@ public sealed class AppServices
                 Interlocked.Exchange(ref _servicePushAgain, 0);
                 pending = false;
                 var (_, hash) = await Tester.GetServiceListAsync().ConfigureAwait(false);
+                var (escId, _, _) = await Tester.GetEscSettingsForTesterAsync().ConfigureAwait(false);
                 var modes = await Store.ListTesterModesAsync().ConfigureAwait(false);
                 foreach (var tester in Sync.Testers)
                 {
                     var listDiffers = tester.ServiceHash is not null && tester.ServiceHash != hash;
+                    var escDiffers = tester.EscId is not null && tester.EscId != escId;
                     var modeDiffers = TesterModeSync.MasterKey(tester.MasterId) is { } master
                         && modes.TryGetValue(master, out var setting)
                         && TesterModeSync.ModeToDeliver(setting, tester.Mode, tester.ModeSetAtUnixMs) is not null;
-                    if (!tester.Online || !(listDiffers || modeDiffers))
+                    if (!tester.Online || !(listDiffers || escDiffers || modeDiffers))
                     {
                         continue;
                     }
