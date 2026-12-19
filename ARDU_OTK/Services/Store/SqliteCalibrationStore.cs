@@ -62,9 +62,13 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     /// (<c>Run.BoardUid</c>) — связь «UID → номер борта» для выгрузки в ERP.
     /// v11 добавила сервисную проверку: вид проверки и итоги GPS и компаса в
     /// отметке (<c>Precheck.Mode</c>, <c>Gps</c>, <c>Compass</c>) и справочник
-    /// сервисных бортов (<c>ServiceBoard</c>).
+    /// сервисных бортов (<c>ServiceBoard</c>). v12 добавила режим тестера: отметки
+    /// регуляторов (<c>Precheck.Mode = 'esc'</c>) и режим мастера (<c>TesterMode</c>).
+    /// v13 добавила эталону раздел «Регулятор AM32» (<c>Reference.EscFirmware</c>,
+    /// <c>Reference.EscFields</c>). v14 убрала его: настройки AM32 — не часть
+    /// эталона, а отдельный набор сети (<c>EscSettings</c>, решение 2026-12-18).
     /// </remarks>
-    public const int SchemaVersion = 11;
+    public const int SchemaVersion = 14;
 
     // Формат меток времени: UTC, фиксированная ширина. Такой текст сравнивается
     // и сортируется лексикографически ровно как хронологически — на этом держатся
@@ -76,7 +80,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string VerdictAborted = "aborted";
 
     /// <summary>Литерал версии схемы. Обязан совпадать с <see cref="SchemaVersion"/>: PRAGMA не принимает параметр.</summary>
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 11;";
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 14;";
 
     /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
@@ -1761,6 +1765,9 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             8 => MigrateV8ToV9Sql,
             9 => MigrateV9ToV10Sql,
             10 => MigrateV10ToV11Sql,
+            11 => MigrateV11ToV12Sql,
+            12 => MigrateV12ToV13Sql,
+            13 => MigrateV13ToV14Sql,
             _ => throw new CalibrationStoreException(
                 $"Миграция схемы с версии {fromVersion} не реализована в этой сборке. " +
                 "Хранилище оставлено на последней исправной версии."),
@@ -1773,6 +1780,47 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
             await CommitAsync(transaction, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// v13 → v14: настройки регуляторов AM32 — не раздел эталона, а отдельный
+    /// набор сети (<c>EscSettings</c>).
+    /// </summary>
+    /// <remarks>
+    /// Разделы эталонов не переносятся, а убираются (решение 2026-12-18): набор
+    /// сети снимается заново на экране «Регуляторы AM32». Отметки регуляторов,
+    /// сделанные по разделу, остаются как есть. 🔴 Литерал заморожен в форме версии 14.
+    /// </remarks>
+    private const string MigrateV13ToV14Sql = """
+        ALTER TABLE Reference DROP COLUMN EscFirmware;
+        ALTER TABLE Reference DROP COLUMN EscFields;
+
+        CREATE TABLE IF NOT EXISTS EscSettings (
+            Slot        INTEGER PRIMARY KEY CHECK (Slot = 1),
+            Id          TEXT    NOT NULL,
+            MinFirmware TEXT    NOT NULL,
+            Fields      TEXT    NOT NULL,
+            Note        TEXT    NOT NULL,
+            ChangedUtc  TEXT    NOT NULL,
+            ChangedBy   TEXT    NOT NULL,
+            Signature   TEXT    NOT NULL
+        );
+
+        PRAGMA user_version = 14;
+        """;
+
+    /// <summary>
+    /// v12 → v13: раздел эталона «Регулятор AM32».
+    /// </summary>
+    /// <remarks>
+    /// Столбцы со значением по умолчанию: у прежних эталонов раздела нет, и их
+    /// отпечаток остаётся хешем параметров. 🔴 Литерал заморожен в форме версии 13.
+    /// </remarks>
+    private const string MigrateV12ToV13Sql = """
+        ALTER TABLE Reference ADD COLUMN EscFirmware TEXT NOT NULL DEFAULT '';
+        ALTER TABLE Reference ADD COLUMN EscFields   TEXT NOT NULL DEFAULT '';
+
+        PRAGMA user_version = 13;
+        """;
 
     /// <summary>
     /// v1 → v2: эталоны изделий, настройки рабочего места, привязка прогона к эталону.

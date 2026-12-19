@@ -300,10 +300,10 @@ public sealed partial class SqliteCalibrationStore
     private static double? FiniteOrNull(double value) => double.IsFinite(value) ? value : null;
 
     /// <summary>Токен станции даёт право писать в журнал ERP: на диске — только под DPAPI пользователя.</summary>
-    private static string ProtectToken(string token) =>
-        "dpapi:" + Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(token), ErpTokenEntropy, DataProtectionScope.CurrentUser));
+    private static string ProtectToken(string token, byte[]? entropy = null) =>
+        "dpapi:" + Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(token), entropy ?? ErpTokenEntropy, DataProtectionScope.CurrentUser));
 
-    private static string UnprotectToken(string stored)
+    private static string UnprotectToken(string stored, byte[]? entropy = null)
     {
         if (!stored.StartsWith("dpapi:", StringComparison.Ordinal))
         {
@@ -313,7 +313,7 @@ public sealed partial class SqliteCalibrationStore
         try
         {
             return Encoding.UTF8.GetString(
-                ProtectedData.Unprotect(Convert.FromBase64String(stored[6..]), ErpTokenEntropy, DataProtectionScope.CurrentUser));
+                ProtectedData.Unprotect(Convert.FromBase64String(stored[6..]), entropy ?? ErpTokenEntropy, DataProtectionScope.CurrentUser));
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {

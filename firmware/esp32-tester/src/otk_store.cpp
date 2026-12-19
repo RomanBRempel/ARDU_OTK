@@ -7,6 +7,7 @@
 #include <string.h>
 #include <vector>
 
+#include "esc_frames.h"
 #include "otk_util.h"
 
 namespace {
@@ -23,6 +24,9 @@ constexpr const char *kNvs = "otk";
 // Список сервисных бортов: первая строка — отпечаток, дальше UID по строке.
 constexpr const char *kSvcFile = "/svc.txt";
 constexpr const char *kSvcTmp = "/svc.tmp";
+// Набор настроек регуляторов AM32: строка H (id, hash, версия), дальше E по полю.
+constexpr const char *kEscFile = "/esc.txt";
+constexpr const char *kEscTmp = "/esc.tmp";
 
 // Поля заголовка эталона пишутся через табуляцию: знак табуляции и перевод
 // строки в них недопустимы, иначе файл перестанет разбираться.
@@ -59,19 +63,30 @@ bool OtkStore::begin() {
     name_ = prefs.getString("name", "");
     master_id_ = prefs.getString("mid", "");
     master_name_ = prefs.getString("mname", "");
+    mode_ = prefs.getString("tmode", "fc");
+    if (!isKnownMode(mode_.c_str())) {
+        mode_ = "fc";
+    }
+    mode_set_at_ = prefs.getULong64("tmodeat", 0);
     wifi_password_ = prefs.getString("wpass", "");
+    erp_url_ = prefs.getString("erpurl", "");
+    erp_token_ = prefs.getString("erptok", "");
+    erp_seq_ = prefs.getUInt("erpseq", 0);
+    station_ms_ = millis();
     trial_ = prefs.isKey("ssid_old");
     prefs.end();
 
     loadReference();
     loadServiceList();
+    loadEscSettings();
 
     // Уборка до первого счёта очереди: oldest() уносит нечитаемые файлы в /bad.
     QueuedRecord probe;
     oldest(probe);
 
-    Serial.printf("[STORE] boot=%lu reference=%s key=%s queue=%u service=%u\n",
+    Serial.printf("[STORE] boot=%lu mode=%s reference=%s key=%s queue=%u service=%u\n",
                   static_cast<unsigned long>(boot_id_),
+                  mode_.c_str(),
                   has_reference_ ? ref_name_.c_str() : "(none)",
                   has_key_ ? "set" : "none",
                   static_cast<unsigned>(queueSize()),
@@ -121,6 +136,8 @@ bool OtkStore::loadReference() {
             r.controlled = controlled == "1";
             rules_.push_back(r);
         }
+        // Строки V/E (раздел регулятора у эталона прошивок 0.24–0.25) пропускаются:
+        // настройки AM32 теперь отдельный набор сети.
     }
     f.close();
 
@@ -185,6 +202,146 @@ bool OtkStore::appendRule(const char *pattern, bool controlled, String &error) {
 
     upload_.printf("R\t%s\t%d\n", pattern, controlled ? 1 : 0);
     upload_rules_++;
+    return true;
+}
+
+// --- Настройки регуляторов AM32 ----------------------------------------------
+
+void OtkStore::loadEscSettings() {
+    esc_id_ = String();
+    esc_hash_ = String();
+    esc_fw_ = String();
+    esc_fields_.clear();
+
+    File f = LittleFS.open(kEscFile, "r");
+    if (!f) {
+        return;
+    }
+    while (f.available()) {
+        String line = f.readStringUntil('\n');
+        if (line.length() < 2) {
+            continue;
+        }
+        const char kind = line[0];
+        line = line.substring(2);
+        if (kind == 'H') {
+            esc_id_ = nextField(line);
+            esc_hash_ = nextField(line);
+            esc_fw_ = nextField(line);
+        } else if (kind == 'E') {
+            const long offset = nextField(line).toInt();
+            const long value = nextField(line).toInt();
+            if (offset >= 0 && offset < esc::kEepromSize && value >= 0 && value <= 255) {
+                esc_fields_.push_back(RefEscField{static_cast<uint8_t>(offset), static_cast<uint8_t>(value)});
+            }
+        }
+    }
+    f.close();
+    std::sort(esc_fields_.begin(), esc_fields_.end(),
+              [](const RefEscField &a, const RefEscField &b) { return a.offset < b.offset; });
+}
+
+bool OtkStore::beginEscSettings(const char *id, const char *hash, const char *fw, uint32_t count, String &error) {
+    if (fw == nullptr) {
+        fw = "";
+    }
+    if (!cleanField(id) || !cleanField(hash) || !cleanField(fw) || strlen(id) > 40 || strlen(hash) > 64) {
+        error = "недопустимые поля заголовка набора регулятора";
+        return false;
+    }
+    uint8_t major = 0, minor = 0;
+    if (fw[0] != '\0' && !esc::parseVersion(fw, major, minor)) {
+        error = "версия AM32 — major.minor";
+        return false;
+    }
+    if (count > esc::kEepromSize) {
+        error = "полей регулятора больше 192";
+        return false;
+    }
+    if (id[0] == '\0' && (count != 0 || fw[0] != '\0')) {
+        error = "набор регулятора без id";
+        return false;
+    }
+    esc_upload_ = true;
+    upload_esc_id_ = id;
+    upload_esc_hash_ = hash;
+    upload_esc_fw_ = fw;
+    upload_esc_expected_ = count;
+    upload_esc_ = 0;
+    memset(upload_esc_seen_, 0, sizeof(upload_esc_seen_));
+    return true;
+}
+
+bool OtkStore::appendEscField(int32_t offset, int32_t value, uint32_t &received, String &error) {
+    received = upload_esc_;
+    if (!esc_upload_) {
+        error = "загрузка набора регулятора не начата";
+        return false;
+    }
+    if (offset < 0 || offset >= esc::kEepromSize || value < 0 || value > 255) {
+        error = "поле регулятора — смещение 0..191 и значение 0..255";
+        return false;
+    }
+    const uint8_t bit = static_cast<uint8_t>(1u << (offset % 8));
+    if ((upload_esc_seen_[offset / 8] & bit) != 0) {
+        if (upload_esc_values_[offset] == value) {
+            return true;   // повтор кадра
+        }
+        error = String("поле регулятора ") + offset + " пришло дважды с разными значениями";
+        return false;
+    }
+    if (upload_esc_ >= upload_esc_expected_) {
+        error = "полей регулятора больше, чем объявлено";
+        return false;
+    }
+    upload_esc_seen_[offset / 8] |= bit;
+    upload_esc_values_[offset] = static_cast<uint8_t>(value);
+    received = ++upload_esc_;
+    return true;
+}
+
+bool OtkStore::commitEscSettings(String &error) {
+    if (!esc_upload_) {
+        error = "загрузка набора регулятора не начата";
+        return false;
+    }
+    esc_upload_ = false;
+    if (upload_esc_ != upload_esc_expected_) {
+        error = "набор регулятора пришёл не полностью";
+        return false;
+    }
+
+    if (upload_esc_id_.length() == 0) {
+        // Набор в сети очищен.
+        LittleFS.remove(kEscFile);
+    } else {
+        // 🔴 Как эталон: прежний набор заменяется только целым новым.
+        File f = LittleFS.open(kEscTmp, "w");
+        if (!f) {
+            error = "набор регулятора не сохранён";
+            return false;
+        }
+        f.printf("H\t%s\t%s\t%s\n", upload_esc_id_.c_str(), upload_esc_hash_.c_str(), upload_esc_fw_.c_str());
+        for (int offset = 0; offset < esc::kEepromSize; ++offset) {
+            if ((upload_esc_seen_[offset / 8] & (1u << (offset % 8))) != 0) {
+                f.printf("E\t%d\t%u\n", offset, static_cast<unsigned>(upload_esc_values_[offset]));
+            }
+        }
+        f.close();
+        LittleFS.remove(kEscFile);
+        if (!LittleFS.rename(kEscTmp, kEscFile)) {
+            error = "набор регулятора не сохранён";
+            return false;
+        }
+    }
+
+    loadEscSettings();
+    if (esc_id_ != upload_esc_id_ || esc_fields_.size() != upload_esc_expected_) {
+        error = "сохранённый набор регулятора не читается";
+        return false;
+    }
+    Serial.printf("[STORE] ESC settings '%s': %u fields (AM32 %s)\n", esc_id_.length() ? esc_id_.c_str() : "-",
+                  static_cast<unsigned>(esc_fields_.size()), esc_fw_.length() ? esc_fw_.c_str() : "-");
     return true;
 }
 
@@ -444,9 +601,13 @@ bool OtkStore::revertWifiTrial() {
 }
 
 bool OtkStore::setMaster(const char *id, const char *name) {
+    const bool other_master = !master_id_.equalsIgnoreCase((id && *id) ? id : "");
     Preferences prefs;
     prefs.begin(kNvs, false);
     bool ok = true;
+    if (other_master) {
+        prefs.remove("tmodeat");
+    }
     if (id && *id) {
         ok = prefs.putString("mid", id) > 0 && prefs.putString("mname", name ? name : "") > 0;
     } else {
@@ -457,6 +618,28 @@ bool OtkStore::setMaster(const char *id, const char *name) {
     if (ok) {
         master_id_ = (id && *id) ? id : "";
         master_name_ = (id && *id && name) ? name : "";
+    }
+    if (other_master) {
+        mode_set_at_ = 0;
+    }
+    return ok;
+}
+
+bool OtkStore::isKnownMode(const char *mode) {
+    return mode && (strcmp(mode, "fc") == 0 || strcmp(mode, "esc") == 0 || strcmp(mode, "gps") == 0);
+}
+
+bool OtkStore::setMode(const char *mode, uint64_t set_at) {
+    if (!isKnownMode(mode)) {
+        return false;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    const bool ok = prefs.putString("tmode", mode) > 0 && prefs.putULong64("tmodeat", set_at) > 0;
+    prefs.end();
+    if (ok) {
+        mode_ = mode;
+        mode_set_at_ = set_at;
     }
     return ok;
 }
@@ -619,6 +802,75 @@ bool OtkStore::oldest(QueuedRecord &rec) {
         Serial.printf("[STORE] unreadable queue file %s %s\n", name.c_str(), moved ? "moved to /bad" : "NOT removed");
     }
     return found;
+}
+
+bool OtkStore::oldestAfter(uint32_t after, QueuedRecord &rec) {
+    File dir = LittleFS.open(kQueueDir);
+    if (!dir) {
+        return false;
+    }
+    bool found = false;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        QueuedRecord candidate;
+        if (!readRecord(f, candidate) || candidate.seq <= after) {
+            continue;   // нечитаемые убирает oldest()
+        }
+        if (!found || candidate.seq < rec.seq) {
+            rec = candidate;
+            found = true;
+        }
+    }
+    dir.close();
+    return found;
+}
+
+size_t OtkStore::countAfter(uint32_t after) {
+    File dir = LittleFS.open(kQueueDir);
+    if (!dir) {
+        return 0;
+    }
+    size_t count = 0;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        QueuedRecord candidate;
+        if (readRecord(f, candidate) && candidate.seq > after) {
+            ++count;
+        }
+    }
+    dir.close();
+    return count;
+}
+
+bool OtkStore::setErp(const char *url, const char *token) {
+    if (url == nullptr) {
+        url = "";
+    }
+    if (token == nullptr || url[0] == '\0') {
+        token = "";
+    }
+    const size_t url_len = strlen(url);
+    if (url_len > 120 || strlen(token) > 128 || (url_len > 0 && strncmp(url, "https://", 8) != 0) ||
+        (url_len > 0 && token[0] == '\0')) {
+        return false;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    prefs.putString("erpurl", url);
+    prefs.putString("erptok", token);
+    prefs.end();
+    erp_url_ = url;
+    erp_token_ = token;
+    return true;
+}
+
+void OtkStore::setErpSeq(uint32_t seq) {
+    if (seq == erp_seq_) {
+        return;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    prefs.putUInt("erpseq", seq);
+    prefs.end();
+    erp_seq_ = seq;
 }
 
 bool OtkStore::remove(const String &id) {

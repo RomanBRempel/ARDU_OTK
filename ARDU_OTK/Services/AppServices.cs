@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using ARDU_OTK.Services.Erp;
+using ARDU_OTK.Services.Labels;
 using ARDU_OTK.Services.Fc;
 using ARDU_OTK.Services.Fc.Mavlink;
 using ARDU_OTK.Services.Network;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Erp;
 using ARDU_OTK.Shared.Precheck;
 
@@ -46,13 +48,22 @@ public sealed class AppServices
         Sync = new Sync.StationSyncService(Store, () => PrecheckChanged?.Invoke(this, EventArgs.Empty));
         Sync.MastersChanged += (_, _) => MastersChanged?.Invoke(this, EventArgs.Empty);
         Sync.ServiceBoardsChanged += (_, _) => ServiceBoardsChanged?.Invoke(this, EventArgs.Empty);
+        Sync.EscSettingsChanged += (_, _) => EscSettingsChanged?.Invoke(this, EventArgs.Empty);
 
-        // Список сервисных бортов доезжает до тестеров в Wi‑Fi сам: при смене
-        // списка и когда тестер в сигнале о себе называет другой отпечаток.
-        ServiceBoardsChanged += (_, _) => PushServiceListsSoon();
-        Sync.TestersChanged += (_, _) => PushServiceListsSoon();
+        // Список сервисных бортов, настройки регуляторов AM32 и режим мастера
+        // доезжают до тестеров в Wi‑Fi сами: при их смене и когда тестер в
+        // сигнале о себе называет другой отпечаток, набор или режим.
+        ServiceBoardsChanged += (_, _) => PushTesterSettingsSoon();
+        EscSettingsChanged += (_, _) => PushTesterSettingsSoon();
+        TesterModesChanged += (_, _) => PushTesterSettingsSoon();
+        Sync.TestersChanged += (_, _) => PushTesterSettingsSoon();
 
-        Erp = new ErpExportService(Store);
+        // Доклад в ERP: какие тестеры станция слышала и что на них стоит.
+        Tester.Seen += (_, info) => TesterSightings.Observe(new ErpTesterReport(
+            info.Mac, DateTimeOffset.UtcNow, info.Name, info.MasterId, info.Mode, info.Firmware));
+        Erp = new ErpExportService(Store, TesterSightings, ObserveNetworkTesters);
+        Erp.TesterModesChanged += (_, _) => TesterModesChanged?.Invoke(this, EventArgs.Empty);
+        Labels = new LabelPrintService(Store);
 
         // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.
         PrecheckChanged += (_, _) => Sync.Nudge();
@@ -92,6 +103,9 @@ public sealed class AppServices
 
     /// <summary>Выгрузка в Strigon ERP (журнал ОТК). Без настройки ничего не делает.</summary>
     public ErpExportService Erp { get; }
+
+    /// <summary>Повторная печать ЕТ из портала на принтер, привязанный к станции.</summary>
+    public LabelPrintService Labels { get; }
 
     /// <summary>
     /// Идёт процедура либо открыт прогон: стенд нельзя ни обновлять, ни
@@ -345,7 +359,32 @@ public sealed class AppServices
         return saved;
     }
 
-    private readonly SemaphoreSlim _servicePush = new(1, 1);
+    /// <summary>Настройки регуляторов AM32 сети изменились: здесь или пришли с соседней станции.</summary>
+    public event EventHandler? EscSettingsChanged;
+
+    public Task<EscSettingsRecord?> LoadEscSettingsAsync() => Task.Run(() => Store.GetEscSettingsAsync());
+
+    /// <summary>
+    /// Новые настройки регуляторов AM32 сети (<c>null</c> — очистить: регуляторы
+    /// не проверяются). Редакция подписывается ключом сети, расходится по
+    /// станциям и доезжает до тестеров.
+    /// </summary>
+    public async Task<EscSettingsRecord> SaveEscSettingsAsync(EscSettings? settings, string note, CancellationToken ct = default)
+    {
+        if (!Network.CanManageServiceBoards)
+        {
+            throw new UnauthorizedAccessException("Настройки регуляторов AM32 ведёт вошедший пользователь сети.");
+        }
+
+        var network = await Task.Run(() => Store.GetNetworkStateAsync(ct), ct).ConfigureAwait(false);
+        var key = PrecheckSignature.DeriveKey(network.NetworkCode);
+        var saved = await Task.Run(() => Store.SaveEscSettingsAsync(settings, note, key, ct), ct).ConfigureAwait(false);
+        EscSettingsChanged?.Invoke(this, EventArgs.Empty);
+        Sync.Nudge();
+        return saved;
+    }
+
+    private readonly SemaphoreSlim _settingsPush = new(1, 1);
     private readonly Dictionary<string, DateTimeOffset> _servicePushAttempts = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Не чаще: тестер, который список не принимает, не дёргается на каждый свой сигнал.</summary>
@@ -354,10 +393,41 @@ public sealed class AppServices
     private int _servicePushAgain;
     private int _servicePushRetryScheduled;
 
-    private void PushServiceListsSoon() => _ = Task.Run(PushServiceListsAsync);
+    private void PushTesterSettingsSoon() => _ = Task.Run(PushTesterSettingsAsync);
+
+    /// <summary>Тестеры, услышанные с прошлого доклада в ERP.</summary>
+    public ErpTesterSightings TesterSightings { get; } = new();
+
+    /// <summary>Режим тестеров какого-то мастера сменился: пришёл из ERP или выбран здесь.</summary>
+    public event EventHandler? TesterModesChanged;
+
+    private void ObserveNetworkTesters()
+    {
+        foreach (var tester in Sync.Testers)
+        {
+            TesterSightings.Observe(new ErpTesterReport(
+                tester.Mac, tester.LastSeenUtc, tester.Name, tester.MasterId, tester.Mode, tester.Firmware));
+        }
+    }
+
+    public Task<IReadOnlyDictionary<Guid, TesterModeSetting>> LoadTesterModesAsync() =>
+        Task.Run(() => Store.ListTesterModesAsync());
 
     /// <summary>
-    /// Досылает список сервисных бортов тестерам в сети, у которых он другой.
+    /// Режим тестеров мастера выбран на этой станции. Он новее любого выбора из
+    /// ERP и доезжает до тестеров мастера: в Wi‑Fi — сразу, на кабеле — при
+    /// «Применить» и «Забрать отметки».
+    /// </summary>
+    public async Task<TesterModeSetting> SaveTesterModeAsync(Guid masterId, string mode, CancellationToken ct = default)
+    {
+        var saved = await Task.Run(() => Store.SaveLocalTesterModeAsync(masterId, mode, ct), ct).ConfigureAwait(false);
+        TesterModesChanged?.Invoke(this, EventArgs.Empty);
+        return saved;
+    }
+
+    /// <summary>
+    /// Досылает тестерам в сети список сервисных бортов, если у них другой, и
+    /// режим мастера, если выбор станции новее (<see cref="TesterModeSync.ModeToDeliver"/>).
     /// </summary>
     /// <remarks>
     /// 🔴 Сигнал тестера вызывает <see cref="ARDU_OTK.Services.Sync.StationSyncService.TestersChanged"/>
@@ -366,9 +436,9 @@ public sealed class AppServices
     /// оставшийся с другим списком, — отложенный повтор. Ошибки не всплывают:
     /// это фоновая доставка, экран тестеров показывает итог по отпечатку.
     /// </remarks>
-    private async Task PushServiceListsAsync()
+    private async Task PushTesterSettingsAsync()
     {
-        if (!await _servicePush.WaitAsync(0).ConfigureAwait(false))
+        if (!await _settingsPush.WaitAsync(0).ConfigureAwait(false))
         {
             Interlocked.Exchange(ref _servicePushAgain, 1);
             return;
@@ -382,9 +452,16 @@ public sealed class AppServices
                 Interlocked.Exchange(ref _servicePushAgain, 0);
                 pending = false;
                 var (_, hash) = await Tester.GetServiceListAsync().ConfigureAwait(false);
+                var (escId, _, _) = await Tester.GetEscSettingsForTesterAsync().ConfigureAwait(false);
+                var modes = await Store.ListTesterModesAsync().ConfigureAwait(false);
                 foreach (var tester in Sync.Testers)
                 {
-                    if (!tester.Online || tester.ServiceHash is null || tester.ServiceHash == hash)
+                    var listDiffers = tester.ServiceHash is not null && tester.ServiceHash != hash;
+                    var escDiffers = tester.EscId is not null && tester.EscId != escId;
+                    var modeDiffers = TesterModeSync.MasterKey(tester.MasterId) is { } master
+                        && modes.TryGetValue(master, out var setting)
+                        && TesterModeSync.ModeToDeliver(setting, tester.Mode, tester.ModeSetAtUnixMs) is not null;
+                    if (!tester.Online || !(listDiffers || escDiffers || modeDiffers))
                     {
                         continue;
                     }
@@ -399,7 +476,7 @@ public sealed class AppServices
                     _servicePushAttempts[tester.Mac] = now;
                     try
                     {
-                        await Tester.SyncServiceListAsync(ARDU_OTK.Services.Tester.TesterTarget.Network(tester.Control, tester.Mac)).ConfigureAwait(false);
+                        await Tester.SyncSettingsAsync(ARDU_OTK.Services.Tester.TesterTarget.Network(tester.Control, tester.Mac)).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -418,7 +495,7 @@ public sealed class AppServices
         }
         finally
         {
-            _servicePush.Release();
+            _settingsPush.Release();
         }
 
         if (pending && Interlocked.Exchange(ref _servicePushRetryScheduled, 1) == 0)
@@ -427,7 +504,7 @@ public sealed class AppServices
                 _ =>
                 {
                     Interlocked.Exchange(ref _servicePushRetryScheduled, 0);
-                    PushServiceListsSoon();
+                    PushTesterSettingsSoon();
                 },
                 TaskScheduler.Default);
         }

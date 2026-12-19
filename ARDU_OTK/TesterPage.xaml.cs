@@ -340,6 +340,30 @@ public sealed partial class TesterPage : Page
         MasterBox.ItemsSource = masters;
         MasterBox.SelectedItem = currentMaster;
 
+        // Режим: что тестеры сообщили о себе. Выбор меняет режим их мастера.
+        var testerModes = new List<ModeChoice>
+        {
+            new("FC — параметры полётника", TesterModes.Fc),
+            new("ESC — регуляторы AM32", TesterModes.Esc),
+            new("GPS — GPS и компас (сервис)", TesterModes.Gps),
+        };
+        var reported = selected.Select(r => r.Mode).Distinct(StringComparer.Ordinal).ToList();
+        var currentMode = reported.Count == 1 && reported[0] is { } one
+            ? testerModes.FirstOrDefault(c => c.Mode == one)
+            : null;
+        if (currentMode is null)
+        {
+            currentMode = new ModeChoice(
+                selected.Count == 0 ? "—"
+                : reported.Count > 1 ? "у выбранных разные — не менять"
+                : "прошивка без режимов — не менять",
+                null);
+            testerModes.Insert(0, currentMode);
+        }
+
+        ModeBox.ItemsSource = testerModes;
+        ModeBox.SelectedItem = currentMode;
+
         // Канал отметок и сеть Wi‑Fi.
         var transports = new List<TransportChoice> { new("USB", "usb"), new("Wi‑Fi", "wifi") };
         var modes = selected.Select(r => r.Transport).Distinct(StringComparer.Ordinal).ToList();
@@ -532,6 +556,42 @@ public sealed partial class TesterPage : Page
             return;
         }
 
+        // Режим выбирается мастеру: тестеры получают режим своего мастера.
+        var testerMode = (ModeBox.SelectedItem as ModeChoice)?.Mode;
+        string MasterAfter(TesterRow row) =>
+            planned[row].Master is { } assignment
+                ? assignment.Master?.Id.ToString("D", CultureInfo.InvariantCulture) ?? string.Empty
+                : row.MasterId;
+        if (testerMode is not null)
+        {
+            if (targets.Any(r => TesterModeSync.MasterKey(MasterAfter(r)) is null))
+            {
+                ShowError("Режим выбирается мастеру: закрепите тестер за мастером.");
+                return;
+            }
+
+            try
+            {
+                var known = await _services.LoadTesterModesAsync();
+                foreach (var group in targets.GroupBy(r => TesterModeSync.MasterKey(MasterAfter(r))!.Value))
+                {
+                    // Новый выбор — и когда у мастера уже этот режим, а тестер
+                    // держит другой, выбранный позже на другой станции.
+                    if (!known.TryGetValue(group.Key, out var setting)
+                        || setting.Mode != testerMode
+                        || group.Any(r => r.Mode != testerMode))
+                    {
+                        await _services.SaveTesterModeAsync(group.Key, testerMode);
+                    }
+                }
+            }
+            catch (CalibrationStoreException ex)
+            {
+                ShowError(ex.Message);
+                return;
+            }
+        }
+
         // Тестер, которого по сети перевели бы на USB, из сети пропал бы: прошивка такое не примет.
         if (planned.Any(p => p.Value.Transport?.Mode == "usb" && p.Key.Target!.IsNetwork))
         {
@@ -545,11 +605,26 @@ public sealed partial class TesterPage : Page
             async (row, progress, ct) =>
             {
                 var changes = planned[row];
+                var modeBefore = row.Mode;
                 var info = await _services.Tester.ConfigureAsync(row.Target!, changes, progress, ct);
                 row.SetInfo(info);
+                var modeNote = info.Mode != modeBefore ? "; режим " + TesterModes.Caption(info.Mode) : string.Empty;
+
+                // Настройки AM32 сети заданы, а прошивка тестера их не принимает.
+                if (TesterService.EscWarning(await _services.LoadEscSettingsAsync(), info) is { } escWarning)
+                {
+                    modeNote += "; " + escWarning;
+                }
+
+                if (TesterService.ErpNote(info) is { } erpNote)
+                {
+                    modeNote += "; " + erpNote;
+                }
                 return changes.Transport?.Mode == "wifi" && row.Target!.IsNetwork
-                    ? "применено; тестер переподключается к сети «" + changes.Transport.Ssid + "»"
-                    : changes == new TesterChanges() ? "без изменений" : "применено";
+                    ? "применено; тестер переподключается к сети «" + changes.Transport.Ssid + "»" + modeNote
+                    : changes == new TesterChanges()
+                        ? (modeNote.Length > 0 ? "применено" + modeNote : "без изменений")
+                        : "применено" + modeNote;
             });
         FillChoices(force: true);
     }
@@ -775,6 +850,12 @@ public sealed partial class TesterPage : Page
             ? $"{Board.BoardUid} · {Board.Note}"
             : Board.BoardUid;
 
+        public override string ToString() => Caption;
+    }
+
+    /// <summary>Пункт выбора режима; <see cref="Mode"/> = <c>null</c> — «не менять».</summary>
+    private sealed record ModeChoice(string Caption, string? Mode)
+    {
         public override string ToString() => Caption;
     }
 

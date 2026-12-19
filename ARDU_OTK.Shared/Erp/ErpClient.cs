@@ -77,13 +77,30 @@ public sealed class ErpClient
     public Task<ErpCallResult<ErpIngestResult>> SendPrechecksAsync(IReadOnlyList<ErpPrecheck> prechecks, CancellationToken ct) =>
         PostAsync<ErpIngestResult>(ErpProtocol.PrechecksPath, new { prechecks }, ct);
 
-    public async Task<ErpCallResult<IReadOnlyList<ErpFitter>>> GetFittersAsync(CancellationToken ct)
+    public Task<ErpCallResult<ErpTestersResult>> SendTestersAsync(IReadOnlyList<ErpTesterReport> testers, CancellationToken ct) =>
+        PostAsync<ErpTestersResult>(ErpProtocol.TestersPath, new { testers }, ct);
+
+    public Task<ErpCallResult<IReadOnlyList<ErpFitter>>> GetFittersAsync(CancellationToken ct) =>
+        GetListAsync<ErpFitter>(ErpProtocol.FittersPath, ct);
+
+    /// <summary>
+    /// Новый токен тестера для отправки отметок напрямую. Прежний токен этого
+    /// тестера перестаёт действовать. Тестер, отключённый в ERP, токена не получает.
+    /// </summary>
+    public Task<ErpCallResult<ErpTesterToken>> IssueTesterTokenAsync(string deviceId, string? name, CancellationToken ct) =>
+        PostAsync<ErpTesterToken>(ErpProtocol.TesterTokenPath, new { device_id = deviceId, name }, ct);
+
+    /// <summary>Режимы тестеров, выбранные слесарями в боте. Слесаря без выбора в списке нет.</summary>
+    public Task<ErpCallResult<IReadOnlyList<ErpTesterMode>>> GetTesterModesAsync(CancellationToken ct) =>
+        GetListAsync<ErpTesterMode>(ErpProtocol.TesterModesPath, ct);
+
+    private async Task<ErpCallResult<IReadOnlyList<T>>> GetListAsync<T>(string path, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUrl, ErpProtocol.FittersPath));
-        var result = await SendAsync<List<ErpFitter>>(request, ct).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUrl, path));
+        var result = await SendAsync<List<T>>(request, ct).ConfigureAwait(false);
         return result.Ok
-            ? ErpCallResult<IReadOnlyList<ErpFitter>>.Success(result.Value ?? [])
-            : ErpCallResult<IReadOnlyList<ErpFitter>>.Fail(result.Error!, result.Unauthorized);
+            ? ErpCallResult<IReadOnlyList<T>>.Success(result.Value ?? [])
+            : ErpCallResult<IReadOnlyList<T>>.Fail(result.Error!, result.Unauthorized);
     }
 
     private async Task<ErpCallResult<T>> PostAsync<T>(string path, object body, CancellationToken ct)

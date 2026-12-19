@@ -288,6 +288,76 @@
                 </StackPanel>
             </Border>
 
+            <!--
+                Печать этикеток: ЕТ выдаёт портал RD Control, станция только
+                просит дубликат по номеру борта и шлёт PDF на свой принтер по IP.
+            -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="12">
+                    <TextBlock Style="{StaticResource AppSubtitleTextStyle}" Text="Печать этикеток" />
+
+                    <TextBox
+                        x:Name="LabelPortalUrlBox"
+                        Header="Адрес портала RD Control"
+                        PlaceholderText="https://rd.mindplace.click" />
+
+                    <PasswordBox
+                        x:Name="LabelPortalTokenBox"
+                        Header="Токен станции в портале (сервисный аккаунт с правом дубликата этикетки)"
+                        PlaceholderText="не задан" />
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="LabelPrinterHostBox"
+                            Header="IP принтера этикеток"
+                            PlaceholderText="192.168.1.50" />
+                        <ComboBox
+                            x:Name="LabelPrinterProtocolBox"
+                            Grid.Column="1"
+                            MinWidth="170"
+                            Header="Протокол"
+                            SelectionChanged="OnLabelProtocolChanged">
+                            <ComboBoxItem Content="IPP (порт 631)" />
+                            <ComboBoxItem Content="RAW (порт 9100)" />
+                        </ComboBox>
+                        <NumberBox
+                            x:Name="LabelPrinterPortBox"
+                            Grid.Column="2"
+                            MinWidth="110"
+                            Header="Порт"
+                            Maximum="65535"
+                            Minimum="1"
+                            SpinButtonPlacementMode="Hidden" />
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Click="OnLabelSaveClick" Content="Сохранить" />
+                        <Button Click="OnLabelProbeClick" Content="Проверить принтер" />
+                    </StackPanel>
+
+                    <TextBlock
+                        x:Name="LabelStateText"
+                        Style="{StaticResource AppBodyTextStyle}"
+                        TextWrapping="Wrap" />
+
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text="Кнопка «Печать этикетки» на главном экране печатает ЕТ борта текущего прогона с вердиктом ГОДЕН. Этикетку выдаёт портал: каждая печать — дубликат в журнале портала с именем станции и оператора. Принтер должен принимать PDF; «Проверить принтер» скажет это по IPP."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
             <!--  Обновления  -->
             <Border
                 Padding="20"

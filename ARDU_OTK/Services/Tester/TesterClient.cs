@@ -5,12 +5,38 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Tester;
 
 /// <summary>Эталон, загруженный в тестер.</summary>
 public sealed record TesterReferenceInfo(string Id, string Hash, string Name, string Firmware, int Params, int Rules);
+
+/// <summary>
+/// Настройки регуляторов AM32 на тестере (<c>hello.esc</c>): ключ редакции
+/// набора сети, отпечаток набора, число полей и минимальная версия. Пустой
+/// <see cref="Id"/> — набора на тестере нет.
+/// </summary>
+public sealed record TesterEscSettings(string Id, string Hash, int Count, string Firmware);
+
+/// <summary>
+/// Отправка отметок в ERP напрямую (<c>hello.erp</c>): тестер, не слыша станций,
+/// сам шлёт отметки в ERP по своему токену.
+/// </summary>
+/// <param name="Url">Адрес ERP на тестере; пусто — отправка выключена.</param>
+/// <param name="TokenSet">Токен тестера от ERP есть.</param>
+/// <param name="Active">Станций не слышно — тестер шлёт в ERP сам.</param>
+/// <param name="Pending">Отметок, ещё не отправленных напрямую.</param>
+/// <param name="SentAtUnixMs">Когда ERP принял последнюю пачку; 0 — в этой загрузке не было.</param>
+/// <param name="Error">Последняя ошибка отправки; пусто — нет.</param>
+public sealed record TesterErpInfo(string Url, bool TokenSet, bool Active, int Pending, long SentAtUnixMs, string Error);
+
+/// <summary>Блок настроек регулятора, прочитанный тестером по <c>esc_read</c>.</summary>
+/// <param name="DevInfo">Опознание регулятора загрузчиком, 8 hex.</param>
+/// <param name="Firmware">Версия AM32 <c>"2.18"</c>, как её назвал тестер.</param>
+/// <param name="Via"><c>fc</c> — через сервисный полётник, <c>direct</c> — прямо по сигнальному проводу.</param>
+public sealed record TesterEscRead(string DevInfo, string Firmware, int EepromVersion, Am32EepromImage Image, string Via);
 
 /// <summary>Что тестер сообщил о себе.</summary>
 public sealed record TesterInfo(
@@ -27,8 +53,30 @@ public sealed record TesterInfo(
     TesterCheck? Check = null,
     string MasterId = "",
     string MasterName = "",
-    TesterServiceList? Service = null)
+    TesterServiceList? Service = null,
+    string? Mode = null,
+    long ModeSetAtUnixMs = 0,
+    IReadOnlyList<string>? Features = null,
+    TesterEscSettings? EscSettings = null,
+    TesterErpInfo? Erp = null)
 {
+    // Erp: отправка в ERP напрямую; null — прошивка этого не умеет.
+    // Features: возможности прошивки из hello; null — прошивка о них не сообщает.
+    // EscSettings: набор AM32 на тестере; null — прошивка набора не знает.
+
+    /// <summary>
+    /// Прошивка тестера проверяет регуляторы AM32 по набору сети. Прошивки
+    /// 0.24–0.25 (признак <c>esc</c>, раздел в эталоне) сюда не входят: набор
+    /// они не примут — их надо обновить.
+    /// </summary>
+    public bool SupportsEsc => Features?.Contains(TesterFeatures.EscSettings, StringComparer.Ordinal) == true;
+
+    /// <summary>Прошивка шлёт отметки в ERP сама, когда станций нет (команда <c>erp</c>).</summary>
+    public bool SupportsErp => Features?.Contains(TesterFeatures.Erp, StringComparer.Ordinal) == true;
+
+    // Mode: режим тестера (TesterModes); null — прошивка без режимов, её станция не переключает.
+    // ModeSetAtUnixMs: когда режим выбран; 0 — не выбирался или у тестера сменился мастер.
+
     /// <summary>Как тестер показывать: имя, а без него — MAC.</summary>
     public string DisplayName => Name.Length > 0 ? Name : Mac;
 }
@@ -47,9 +95,37 @@ public sealed record TesterTransport(string Mode, string Ssid, string Password)
     public static TesterTransport Wifi(string ssid, string password) => new("wifi", ssid, password);
 }
 
+/// <summary>Возможности прошивки тестера — значения <c>hello.features</c>.</summary>
+public static class TesterFeatures
+{
+    /// <summary>
+    /// Режим ESC прошивок 0.24–0.25: регуляторы по разделу эталона (<c>ref_esc</c>).
+    /// Станция такому тестеру набор не шлёт — раздел из эталона убран.
+    /// </summary>
+    public const string EscInReference = "esc";
+
+    /// <summary>
+    /// Режим ESC по отдельному набору сети: команды <c>esc_begin</c>/<c>esc_items</c>/<c>esc_end</c>,
+    /// <c>esc_read</c>, поле <c>hello.esc</c>.
+    /// </summary>
+    public const string EscSettings = "escset";
+
+    /// <summary>
+    /// Отметки в ERP напрямую, когда станций не слышно: команда <c>erp</c> (только по
+    /// кабелю), поле <c>hello.erp</c>.
+    /// </summary>
+    public const string Erp = "erp";
+}
+
 /// <summary>Команды протокола тестера поверх кабеля или сети.</summary>
 public sealed class TesterClient
 {
+    /// <summary>
+    /// Ожидание ответа <c>esc_read</c>: тестер входит в загрузчик регулятора
+    /// (через полётник или прямо, с удержанием линии) и читает блок.
+    /// </summary>
+    public static readonly TimeSpan EscReadTimeout = TimeSpan.FromSeconds(20);
+
     /// <summary>Версия протокола, которую понимает станция.</summary>
     public const int ProtocolVersion = 2;
 
@@ -88,7 +164,81 @@ public sealed class TesterClient
             r["master"] is JsonObject n ? Str(n, "name") : string.Empty,
             r["service"] is JsonObject svc
                 ? new TesterServiceList(Str(svc, "hash"), svc["count"] is JsonValue c && c.TryGetValue<int>(out var count) ? count : 0)
+                : null,
+            Str(r, "mode") is { Length: > 0 } mode ? mode : null,
+            r["modeSetAt"] is JsonValue at && at.TryGetValue<long>(out var setAt) ? setAt : 0,
+            r["features"] is JsonArray features
+                ? [.. features.OfType<JsonValue>().Select(static f => f.TryGetValue<string>(out var s) ? s : null).OfType<string>()]
+                : null,
+            r["esc"] is JsonObject e
+                ? new TesterEscSettings(Str(e, "id"), Str(e, "hash"), Int(e, "count"), Str(e, "fw"))
+                : null,
+            r["erp"] is JsonObject erp
+                ? new TesterErpInfo(
+                    Str(erp, "url"),
+                    erp["tokenSet"] is JsonValue ts && ts.TryGetValue<bool>(out var tokenSet) && tokenSet,
+                    erp["active"] is JsonValue ac && ac.TryGetValue<bool>(out var active) && active,
+                    Int(erp, "pending"),
+                    erp["sentAt"] is JsonValue sa && sa.TryGetValue<long>(out var sentAt) ? sentAt : 0,
+                    Str(erp, "error"))
                 : null);
+    }
+
+    /// <summary>
+    /// Адрес ERP и токен тестера для отправки отметок напрямую. Только по кабелю:
+    /// по сети тестер команду отклоняет (токен ушёл бы открытым текстом).
+    /// Пустой <paramref name="url"/> — отправка выключена.
+    /// </summary>
+    public Task SetErpAsync(string url, string token, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentNullException.ThrowIfNull(token);
+        return _link.RequestAsync(new JsonObject { ["cmd"] = "erp", ["url"] = url, ["token"] = token }, ct: ct);
+    }
+
+    /// <summary>
+    /// Читает блок настроек регулятора на линии тестера. Отметки не создаёт и в
+    /// регулятор не пишет. Тестер должен быть в режиме ESC.
+    /// </summary>
+    /// <exception cref="TesterException">Тестер отказал (не в режиме ESC, регулятора нет) или ответ не разбирается.</exception>
+    public async Task<TesterEscRead> EscReadAsync(CancellationToken ct = default)
+    {
+        var r = await _link.RequestAsync(new JsonObject { ["cmd"] = "esc_read" }, EscReadTimeout, attempts: 1, ct).ConfigureAwait(false);
+        try
+        {
+            var image = Am32EepromImage.FromHex(Str(r, "hex"));
+            var firmware = Str(r, "fw");
+            return new TesterEscRead(
+                Str(r, "devinfo"),
+                firmware.Length > 0 ? firmware : image.Firmware,
+                r["eepromVersion"] is JsonValue v && v.TryGetValue<int>(out var ev) ? ev : image.EepromVersion,
+                image,
+                Str(r, "via"));
+        }
+        catch (FormatException ex)
+        {
+            throw new TesterException("Тестер прислал блок настроек регулятора, который не удалось разобрать: " + ex.Message, ex);
+        }
+    }
+
+    /// <summary>
+    /// Режим тестера (<see cref="TesterModes"/>) и время его выбора: по времени
+    /// станции решают, чей выбор новее. Идущая проверка дорабатывает в прежнем режиме.
+    /// </summary>
+    public async Task SetModeAsync(string mode, DateTimeOffset setAtUtc, CancellationToken ct = default)
+    {
+        if (!TesterModes.IsKnown(mode))
+        {
+            throw new ArgumentException("Режим тестера — fc, esc или gps.", nameof(mode));
+        }
+
+        var r = await _link.RequestAsync(
+            new JsonObject { ["cmd"] = "mode", ["mode"] = mode, ["setAt"] = setAtUtc.ToUnixTimeMilliseconds() },
+            ct: ct).ConfigureAwait(false);
+        if (Str(r, "mode") != mode)
+        {
+            throw new TesterException($"Тестер не принял режим {TesterModes.Caption(mode)}.");
+        }
     }
 
     /// <summary>
@@ -97,6 +247,46 @@ public sealed class TesterClient
     /// становится только целиком, как эталон.
     /// </summary>
     /// <param name="sortedUids">Включённые UID по возрастанию (<see cref="ServiceBoardRecord.ActiveUids"/>).</param>
+    /// <summary>
+    /// Загружает тестеру настройки регуляторов AM32 сети. Действующими они
+    /// становятся только целиком (<c>esc_end</c>). <paramref name="record"/>
+    /// без набора (очищен) или <c>null</c> — тестер остаётся без набора.
+    /// </summary>
+    public async Task LoadEscSettingsAsync(EscSettingsRecord? record, CancellationToken ct = default)
+    {
+        var (id, hash, count) = EscSettingsRecord.ForTester(record);
+        var settings = count > 0 ? record!.Settings! : null;
+        await _link.RequestAsync(
+            new JsonObject
+            {
+                ["cmd"] = "esc_begin",
+                ["id"] = id,
+                ["hash"] = hash,
+                ["fw"] = settings?.MinFirmware ?? string.Empty,
+                ["count"] = count,
+            },
+            ct: ct).ConfigureAwait(false);
+
+        foreach (var chunk in (settings?.Fields ?? []).Chunk(ItemsPerFrame))
+        {
+            var items = new JsonArray();
+            foreach (var field in chunk)
+            {
+                items.Add(new JsonArray(field.Offset, (int)field.Value));
+            }
+
+            await _link.RequestAsync(new JsonObject { ["cmd"] = "esc_items", ["items"] = items }, ct: ct).ConfigureAwait(false);
+        }
+
+        var end = await _link.RequestAsync(new JsonObject { ["cmd"] = "esc_end" }, ct: ct).ConfigureAwait(false);
+        if (Int(end, "count") != count || Str(end, "id") != id)
+        {
+            throw new TesterException(string.Create(
+                CultureInfo.CurrentCulture,
+                $"Тестер принял {Int(end, "count")} полей регулятора из {count}: настройки AM32 не применены."));
+        }
+    }
+
     public async Task LoadServiceListAsync(IReadOnlyList<string> sortedUids, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sortedUids);
@@ -324,6 +514,9 @@ public sealed class TesterClient
             throw new TesterException("Тестер прислал отметку, которую не удалось разобрать: " + ex.Message, ex);
         }
     }
+
+    private static int Int(JsonObject o, string name) =>
+        o[name] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 0;
 
     private static string Str(JsonObject o, string name) =>
         o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : string.Empty;

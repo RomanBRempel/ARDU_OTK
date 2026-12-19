@@ -10,7 +10,10 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using ARDU_OTK.Services.Erp;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Erp;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Tester;
@@ -102,15 +105,18 @@ public sealed class TesterService
 
     private readonly SqliteCalibrationStore _store;
     private readonly string? _dataRoot;
+    private readonly HttpClient _erpHttp;
 
     /// <param name="dataRoot">
     /// Каталог данных станции: туда скачиваются выпуски прошивки тестера.
     /// <c>null</c> — прошивки у станции нет.
     /// </param>
-    public TesterService(SqliteCalibrationStore store, string? dataRoot = null)
+    /// <param name="erpHttp">HTTP для запроса токена тестера у ERP; <c>null</c> — общий клиент выгрузки.</param>
+    public TesterService(SqliteCalibrationStore store, string? dataRoot = null, HttpClient? erpHttp = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _dataRoot = dataRoot;
+        _erpHttp = erpHttp ?? ErpExportService.Http;
     }
 
     /// <summary>Прошивка, которую станция ставит тестерам: новейшая из скачанных и проверенных.</summary>
@@ -159,7 +165,7 @@ public sealed class TesterService
 
     /// <summary>Что тестер сообщает о себе.</summary>
     public Task<TesterInfo> InspectAsync(TesterTarget target, CancellationToken ct = default) =>
-        WithClientAsync(target, (client, c) => client.HelloAsync(c), ct);
+        WithClientAsync(target, (client, c) => HelloAsync(client, c), ct);
 
     /// <summary>
     /// Меняет в тестере то, что задано в <paramref name="changes"/>, и сверяет часы.
@@ -187,7 +193,7 @@ public sealed class TesterService
             target,
             async (client, c) =>
             {
-                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
 
                 progress?.Report("время");
@@ -218,26 +224,246 @@ public sealed class TesterService
                 }
 
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
-                return await client.HelloAsync(c).ConfigureAwait(false);
+                await EnsureEscSettingsAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureErpAsync(client, info, target, progress, c).ConfigureAwait(false);
+
+                // Смена мастера обнуляет время режима в тестере: режим берётся по новому мастеру.
+                if (changes.Master is not null)
+                {
+                    info = await HelloAsync(client, c).ConfigureAwait(false);
+                }
+
+                await EnsureModeAsync(client, info, progress, c).ConfigureAwait(false);
+                return await HelloAsync(client, c).ConfigureAwait(false);
             },
             ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Досылает тестеру список сервисных бортов, если его список отличается от
-    /// списка сети. Для тестера в Wi‑Fi станция делает это сама, увидев в его
-    /// сигнале чужой отпечаток (<see cref="ARDU_OTK.Services.Sync.NetworkTester.ServiceHash"/>).
+    /// Досылает тестеру список сервисных бортов, настройки регуляторов AM32 и режим его мастера, если они
+    /// отличаются от того, что знает станция. Для тестера в Wi‑Fi станция делает
+    /// это сама, увидев в его сигнале другой отпечаток списка
+    /// (<see cref="ARDU_OTK.Services.Sync.NetworkTester.ServiceHash"/>) или режим
+    /// (<see cref="ARDU_OTK.Services.Sync.NetworkTester.Mode"/>).
     /// </summary>
-    /// <returns><c>true</c> — список отправлен; <c>false</c> — у тестера уже такой.</returns>
+    /// <returns><c>true</c> — что-то отправлено; <c>false</c> — у тестера всё как надо.</returns>
     /// <exception cref="TesterException">Стенд не в сети, протокол не совпал или тестер отказал.</exception>
-    public Task<bool> SyncServiceListAsync(TesterTarget target, CancellationToken ct = default) =>
+    public Task<bool> SyncSettingsAsync(TesterTarget target, CancellationToken ct = default) =>
         WithClientAsync(
             target,
             async (client, c) =>
             {
-                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
-                return await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
+                var list = await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
+                var esc = await EnsureEscSettingsAsync(client, info, null, c).ConfigureAwait(false);
+                var erp = await EnsureErpAsync(client, info, target, null, c).ConfigureAwait(false);
+                var mode = await EnsureModeAsync(client, info, null, c).ConfigureAwait(false);
+                return list || esc || erp || mode;
+            },
+            ct);
+
+    /// <summary>Тестер ответил на <c>hello</c> — по кабелю или по сети. Для доклада в ERP.</summary>
+    public event EventHandler<TesterInfo>? Seen;
+
+    private async Task<TesterInfo> HelloAsync(TesterClient client, CancellationToken ct, int attempts = 3)
+    {
+        var info = await client.HelloAsync(ct, attempts).ConfigureAwait(false);
+        Seen?.Invoke(this, info);
+        return info;
+    }
+
+    /// <summary>
+    /// 🔴 Режим мастера доезжает до тестера при каждом сеансе с ним, как список
+    /// сервисных: тестер в старом режиме проверил бы не то, что выбрал слесарь.
+    /// Тестер без мастера и прошивка без режимов не переключаются.
+    /// </summary>
+    private async Task<bool> EnsureModeAsync(
+        TesterClient client, TesterInfo info, IProgress<string>? progress, CancellationToken ct)
+    {
+        if (TesterModeSync.MasterKey(info.MasterId) is not { } master)
+        {
+            return false;
+        }
+
+        var modes = await _store.ListTesterModesAsync(ct).ConfigureAwait(false);
+        if (!modes.TryGetValue(master, out var setting)
+            || TesterModeSync.ModeToDeliver(setting, info.Mode, info.ModeSetAtUnixMs) is not { } mode)
+        {
+            return false;
+        }
+
+        progress?.Report("режим " + TesterModes.Caption(mode));
+        await client.SetModeAsync(mode, setting.SetAtUtc, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Предупреждение оператору: в сети заданы настройки регуляторов AM32, а
+    /// прошивка тестера их не принимает (нет признака <c>escset</c>).
+    /// <c>null</c> — предупреждать не о чем.
+    /// </summary>
+    public static string? EscWarning(EscSettingsRecord? settings, TesterInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        return settings is { IsCleared: false } && !info.SupportsEsc
+            ? "тестер не проверяет регуляторы по настройкам AM32 сети: обновите прошивку тестера"
+            : null;
+    }
+
+    /// <summary>Что должно стоять на тестерах: ключ редакции настроек AM32 сети, отпечаток и число полей.</summary>
+    public async Task<(string Id, string Hash, int Count)> GetEscSettingsForTesterAsync(CancellationToken ct = default) =>
+        EscSettingsRecord.ForTester(await _store.GetEscSettingsAsync(ct).ConfigureAwait(false));
+
+    /// <summary>
+    /// 🔴 Настройки регуляторов AM32 доезжают до тестера при каждом сеансе с ним,
+    /// как список сервисных: тестер со старым набором проверил бы регуляторы не
+    /// по тем настройкам, что сейчас действуют в сети.
+    /// </summary>
+    private async Task<bool> EnsureEscSettingsAsync(
+        TesterClient client, TesterInfo info, IProgress<string>? progress, CancellationToken ct)
+    {
+        var record = await _store.GetEscSettingsAsync(ct).ConfigureAwait(false);
+        if (!info.SupportsEsc || info.EscSettings is null)
+        {
+            if (EscWarning(record, info) is { } warning)
+            {
+                LogLine?.Invoke(this, "[ARDU_OTK] " + info.DisplayName + ": " + warning);
+                progress?.Report(warning);
+            }
+
+            return false;
+        }
+
+        var (id, hash, count) = EscSettingsRecord.ForTester(record);
+        if (info.EscSettings.Id == id && info.EscSettings.Hash == hash && info.EscSettings.Count == count)
+        {
+            return false;
+        }
+
+        progress?.Report("настройки регуляторов AM32");
+        await client.LoadEscSettingsAsync(record, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Коротко об отправке в ERP напрямую для итога настройки; <c>null</c> — сказать нечего
+    /// (прошивка этого не умеет или ERP тестеру не задан).
+    /// </summary>
+    public static string? ErpNote(TesterInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        if (info.Erp is not { TokenSet: true } erp)
+        {
+            return null;
+        }
+
+        if (erp.Error.Length > 0)
+        {
+            return "ERP напрямую: " + erp.Error;
+        }
+
+        return erp.Active
+            ? string.Create(CultureInfo.CurrentCulture, $"станций не слышно, шлёт в ERP сам (не отправлено {erp.Pending})")
+            : "токен ERP есть";
+    }
+
+    /// <summary>Адрес ERP в том виде, в каком его хранит тестер; <c>null</c> — ERP не настроен или не https.</summary>
+    public static string? ErpUrlForTester(ErpSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (!settings.IsConfigured || ErpClient.NormalizeBaseUrl(settings.Url) is not { } uri || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null;
+        }
+
+        return uri.AbsoluteUri.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// Тестер, подключённый по кабелю, получает адрес ERP и свой токен (блок
+    /// «Тестеры ОТК» в ERP): без станций в сети он шлёт отметки в ERP сам. Токен
+    /// станция просит у ERP, только когда у тестера его нет или адрес ERP другой:
+    /// каждый запрос выдаёт новый токен и отменяет прежний.
+    /// </summary>
+    /// <remarks>
+    /// По сети токен не передаётся — ушёл бы открытым текстом, как ключ сети.
+    /// Отказ ERP настройку тестера не срывает: отметки по-прежнему идут через станции.
+    /// ERP у станции не настроен — тестер не трогается (токен могла дать другая станция).
+    /// </remarks>
+    private async Task<bool> EnsureErpAsync(
+        TesterClient client, TesterInfo info, TesterTarget target, IProgress<string>? progress, CancellationToken ct)
+    {
+        if (target.IsNetwork || !info.SupportsErp || info.Erp is null)
+        {
+            return false;
+        }
+
+        var settings = await _store.GetErpSettingsAsync(ct).ConfigureAwait(false);
+        if (ErpUrlForTester(settings) is not { } url || (info.Erp.TokenSet && info.Erp.Url == url))
+        {
+            return false;
+        }
+
+        progress?.Report("токен ERP");
+        var issued = await new ErpClient(_erpHttp, settings.Url, settings.Token)
+            .IssueTesterTokenAsync(info.Mac, info.Name.Length > 0 ? info.Name : null, ct).ConfigureAwait(false);
+        if (!issued.Ok || string.IsNullOrWhiteSpace(issued.Value?.Token))
+        {
+            var warning = "тестер не получил токен ERP: " + (issued.Error ?? "ERP не выдал токен");
+            LogLine?.Invoke(this, "[ARDU_OTK] " + info.DisplayName + ": " + warning);
+            progress?.Report(warning);
+            return false;
+        }
+
+        await client.SetErpAsync(url, issued.Value!.Token.Trim(), ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Снимает блок настроек с регулятора на линии тестера — образец для настроек AM32 сети.
+    /// </summary>
+    /// <remarks>
+    /// Тестер не в режиме ESC переключается в него на время чтения и
+    /// возвращается в прежний режим с прежним временем выбора: снятие образца —
+    /// не выбор режима, и правило «новее выбор — побеждает» оно трогать не должно.
+    /// Чтение отметок не создаёт и в регулятор не пишет.
+    /// </remarks>
+    /// <exception cref="TesterException">Прошивка без регуляторов, тестер отказал или регулятора на линии нет.</exception>
+    public Task<TesterEscRead> ReadEscAsync(TesterTarget target, IProgress<string>? progress, CancellationToken ct = default) =>
+        WithClientAsync(
+            target,
+            async (client, c) =>
+            {
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
+                EnsureProtocol(info);
+                if (!info.SupportsEsc || info.Mode is null)
+                {
+                    throw new TesterException("Тестер не программирует регуляторы: обновите прошивку тестера.");
+                }
+
+                var previous = info.Mode;
+                var setAt = DateTimeOffset.FromUnixTimeMilliseconds(info.ModeSetAtUnixMs);
+                if (previous != TesterModes.Esc)
+                {
+                    progress?.Report("переключаем тестер в режим ESC…");
+                    await client.SetModeAsync(TesterModes.Esc, setAt, c).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    progress?.Report("читаем регулятор…");
+                    return await client.EscReadAsync(c).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (previous != TesterModes.Esc)
+                    {
+                        // Возврат режима — и при отказе чтения: тестер, оставленный
+                        // в ESC, перестал бы проверять полётники слесаря.
+                        await client.SetModeAsync(previous, setAt, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
             },
             ct);
 
@@ -290,9 +516,12 @@ public sealed class TesterService
             target,
             async (client, c) =>
             {
-                var info = await client.HelloAsync(c).ConfigureAwait(false);
+                var info = await HelloAsync(client, c).ConfigureAwait(false);
                 EnsureProtocol(info);
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureEscSettingsAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureErpAsync(client, info, target, progress, c).ConfigureAwait(false);
+                await EnsureModeAsync(client, info, progress, c).ConfigureAwait(false);
 
                 int accepted = 0, duplicates = 0, rejected = 0;
                 while (await client.NextAsync(c).ConfigureAwait(false) is { } record)
@@ -346,7 +575,7 @@ public sealed class TesterService
         try
         {
             progress?.Report("опрос тестера…");
-            current = await WithClientAsync(target, (client, c) => client.HelloAsync(c, attempts: 2), ct).ConfigureAwait(false);
+            current = await WithClientAsync(target, (client, c) => HelloAsync(client, c, attempts: 2), ct).ConfigureAwait(false);
         }
         catch (TesterException) when (firmware.CanFlashFromScratch && !target.IsNetwork)
         {

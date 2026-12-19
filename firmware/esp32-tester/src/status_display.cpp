@@ -2,6 +2,7 @@
 #include "status_display.h"
 #include "otk_util.h"
 #include <stdio.h>
+#include <ctype.h>
 
 namespace {
 void writeOnboardRgb(uint8_t pin, uint8_t r, uint8_t g, uint8_t b) {
@@ -108,6 +109,13 @@ void StatusDisplay::precheckLine(const PrecheckView &pre, char *line, size_t len
         case PrecheckPhase::SERVICE_FAIL:
             snprintf(line, len, "SVC GPS:%s MAG:%s", pre.gps > 0 ? "yes" : "no", pre.compass > 0 ? "yes" : "no");
             break;
+        case PrecheckPhase::ESC_CONNECT:  snprintf(line, len, "ESC: %.16s", pre.message[0] ? pre.message : "connect"); break;
+        // Фаза ESC — сводка по слотам; message — что идёт сейчас или последняя ошибка слота.
+        case PrecheckPhase::ESC_WAIT:     snprintf(line, len, "ESC: %.16s", pre.message[0] ? pre.message : "wait"); break;
+        case PrecheckPhase::ESC_CHECK:    snprintf(line, len, "ESC: %.16s", pre.message[0] ? pre.message : "check"); break;
+        case PrecheckPhase::ESC_PASS:     snprintf(line, len, "ESC ok %.14s", pre.message); break;
+        case PrecheckPhase::ESC_FAIL:     snprintf(line, len, "ESC FAIL %.13s", pre.message); break;
+        case PrecheckPhase::ESC_ERROR:    snprintf(line, len, "ESC: %.16s", pre.message); break;
         default:                          snprintf(line, len, "REF: -"); break;
     }
 }
@@ -147,7 +155,9 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
     // — не чаще 4 раз в секунду. Полная перерисовка по I2C занимает ~90 мс:
     // на каждом принятом параметре цикл замедлялся так, что буфер USB
     // переполнялся посреди чтения таблицы и вместе с байтами терял HEARTBEAT.
-    const bool phase_changed = status_changed || (pre.phase != last_drawn_pre_);
+    const bool mode_changed = strcmp(pre.mode, last_drawn_mode_) != 0;
+    const bool phase_changed = status_changed || mode_changed || (pre.phase != last_drawn_pre_) ||
+                               (pre.rev != last_drawn_rev_);
     if (!phase_changed && (!(hb_changed || pre_changed) || otk::since(now, last_oled_ms_) < 250)) {
         return;
     }
@@ -156,6 +166,8 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
     last_drawn_hb_ = res.hb_count;
     last_drawn_pre_ = pre.phase;
     last_drawn_received_ = pre.received;
+    strncpy(last_drawn_mode_, pre.mode, sizeof(last_drawn_mode_) - 1);
+    last_drawn_rev_ = pre.rev;
 
     oled_.clearDisplay();
 
@@ -165,6 +177,15 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
     oled_.setTextSize(1);
     oled_.setCursor(3, 2);
     oled_.print("ARDU FC TESTER");
+
+    // Режим тестера — постоянно, справа в заголовке: FC / ESC / GPS.
+    char mode[4];
+    for (size_t i = 0; i < sizeof(mode); ++i) {
+        mode[i] = static_cast<char>(toupper(static_cast<unsigned char>(pre.mode[i])));
+    }
+    mode[sizeof(mode) - 1] = '\0';
+    oled_.setCursor(96, 2);
+    oled_.print(mode);
 
     // Индикатор сердцебиения в правом верхнем углу
     if (res.status == CheckStatus::ARDUPILOT_OK) {
@@ -177,6 +198,37 @@ void StatusDisplay::updateOled(const FcCheckResult &res, const PrecheckView &pre
 
     oled_.setTextColor(SSD1306_WHITE);
     char line[32];
+
+    // Режим ESC: полётник тестер не проверяет, показывать его состояние незачем.
+    //   ESC AM32 via FC
+    //   1+ 2F 3. 4~ 5- 6- 7- 8-     слоты: + годен, F не годен, ~ идёт, . ждёт, S образец, - пусто
+    //   ESC: 3 write                что делается / причина / power?
+    //   ok 5 / fail 1               отметок с входа в режим
+    if (isEscPhase(pre.phase)) {
+        oled_.setCursor(0, 16);
+        snprintf(line, sizeof(line), "ESC AM32 via %s",
+                 strcmp(pre.esc_via, "fc") == 0 ? "FC" : strcmp(pre.esc_via, "direct") == 0 ? "wire" : "-");
+        oled_.println(line);
+        // Слоты — по 16 точек на слот: 8 слотов на всю ширину 128.
+        const size_t slots = strlen(pre.esc_slots);
+        for (size_t i = 0; i < slots; ++i) {
+            oled_.setCursor(static_cast<int16_t>(i * 16), 28);
+            snprintf(line, sizeof(line), "%u%c", static_cast<unsigned>(i + 1), pre.esc_slots[i]);
+            oled_.print(line);
+        }
+        oled_.setCursor(0, 40);
+        if (pre.phase == PrecheckPhase::ESC_WAIT && pre.message[0] == '\0') {
+            oled_.println("ESC: connect + power");
+        } else {
+            precheckLine(pre, line, sizeof(line));
+            oled_.println(line);
+        }
+        oled_.setCursor(0, 52);
+        snprintf(line, sizeof(line), "ok %u / fail %u", pre.esc_ok, pre.esc_failed);
+        oled_.println(line);
+        oled_.display();
+        return;
+    }
 
     switch (res.status) {
         case CheckStatus::WAIT_USB:

@@ -12,6 +12,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
 namespace ARDU_OTK.Services.Sync;
@@ -42,8 +43,14 @@ public sealed record NetworkTester(
     string MasterId = "",
     string MasterName = "",
     string? ServiceHash = null,
-    int? ServiceCount = null)
+    int? ServiceCount = null,
+    string? Mode = null,
+    long ModeSetAtUnixMs = 0,
+    string? EscId = null)
 {
+    // Mode: режим тестера (TesterModes); null — прошивка без режимов.
+    // EscId: ключ редакции настроек AM32 на тестере ("" — набора нет); null —
+    // прошивка набора не знает, станция его не шлёт.
     /// <summary>Тестер пропал из сети: не слышно втрое дольше такта его сигналов.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(35);
 
@@ -130,6 +137,9 @@ public sealed class StationSyncService : IAsyncDisposable
     /// <summary>Справочник сервисных бортов пополнился с соседней станции. Приходит из фонового потока.</summary>
     public event EventHandler? ServiceBoardsChanged;
 
+    /// <summary>От соседа пришла более новая редакция настроек регуляторов AM32.</summary>
+    public event EventHandler? EscSettingsChanged;
+
     public event EventHandler? StatusChanged;
 
     public SyncState State => _state;
@@ -198,7 +208,8 @@ public sealed class StationSyncService : IAsyncDisposable
                     _digest = PrecheckSync.Digest(
                         await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false),
                         await _store.ListMastersAsync(ct).ConfigureAwait(false),
-                        (await _store.ListServiceBoardsAsync(ct).ConfigureAwait(false)).Where(static b => b.IsSigned));
+                        (await _store.ListServiceBoardsAsync(ct).ConfigureAwait(false)).Where(static b => b.IsSigned),
+                        await _store.GetEscSettingsAsync(ct).ConfigureAwait(false));
                     await SendBeaconAsync(session, null, reply: false).ConfigureAwait(false);
                     ScheduleSyncs(session);
                 }
@@ -501,7 +512,11 @@ public sealed class StationSyncService : IAsyncDisposable
             Str(message, "masterName"),
             // Прошивка без сервисной проверки поля не шлёт: null — список ей не нужен.
             message["svc"] is JsonValue svc && svc.TryGetValue<string>(out var svcHash) ? svcHash : null,
-            message["svcCount"] is JsonValue svcCount && svcCount.TryGetValue<int>(out var serviceCount) ? serviceCount : null);
+            message["svcCount"] is JsonValue svcCount && svcCount.TryGetValue<int>(out var serviceCount) ? serviceCount : null,
+            // Режим тестера: нет поля — прошивка без режимов, станция её не переключает.
+            Str(message, "mode") is { Length: > 0 } testerMode ? testerMode : null,
+            message["modeAt"] is JsonValue modeAt && modeAt.TryGetValue<long>(out var modeSetAt) ? modeSetAt : 0,
+            message["escId"] is JsonValue escId && escId.TryGetValue<string>(out var escSettingsId) ? escSettingsId : null);
 
         var changed = true;
         _testers.AddOrUpdate(
@@ -622,6 +637,28 @@ public sealed class StationSyncService : IAsyncDisposable
         }
     }
 
+    /// <summary>Действующие настройки регуляторов AM32 для соседа; нет или не подписаны — <c>null</c>.</summary>
+    private async Task<JsonNode?> EscSettingsJsonAsync(CancellationToken ct) =>
+        await _store.GetEscSettingsAsync(ct).ConfigureAwait(false) is { IsSigned: true } record ? record.ToJson() : null;
+
+    /// <summary>
+    /// Принимает настройки регуляторов AM32 соседа: подписанные сетью и более
+    /// новые. Станция прежнего выпуска поля не шлёт — принимать нечего.
+    /// </summary>
+    private async Task AcceptEscSettingsAsync(Session session, JsonNode? node, CancellationToken ct)
+    {
+        if (EscSettingsRecord.FromJson(node) is not { } incoming)
+        {
+            return;
+        }
+
+        if (await _store.MergeEscSettingsAsync(incoming, session.Key, ct).ConfigureAwait(false))
+        {
+            EscSettingsChanged?.Invoke(this, EventArgs.Empty);
+            Nudge();
+        }
+    }
+
     /// <summary>Принимает редакции мастеров соседа: подписанные сетью и более новые.</summary>
     private async Task AcceptMastersAsync(Session session, JsonArray? masters, CancellationToken ct)
     {
@@ -659,11 +696,13 @@ public sealed class StationSyncService : IAsyncDisposable
             ["vector"] = PrecheckSync.ToJson(mine),
             ["masters"] = await MastersJsonAsync(ct).ConfigureAwait(false),
             ["serviceBoards"] = await ServiceBoardsJsonAsync(ct).ConfigureAwait(false),
+            ["escSettings"] = await EscSettingsJsonAsync(ct).ConfigureAwait(false),
         }, ct).ConfigureAwait(false);
 
         var answer = await line.ReadAsync(ct).ConfigureAwait(false);
         await AcceptMastersAsync(session, answer["masters"] as JsonArray, ct).ConfigureAwait(false);
         await AcceptServiceBoardsAsync(session, answer["serviceBoards"] as JsonArray, ct).ConfigureAwait(false);
+        await AcceptEscSettingsAsync(session, answer["escSettings"], ct).ConfigureAwait(false);
         var theirs = PrecheckSync.ReadVector(answer["vector"]);
         var added = await AcceptReplicatedAsync(session, answer["records"] as JsonArray, ct).ConfigureAwait(false);
         var moreFromThem = answer["more"]?.GetValue<bool>() == true;
@@ -742,6 +781,7 @@ public sealed class StationSyncService : IAsyncDisposable
                 var theirs = PrecheckSync.ReadVector(request["vector"]);
                 await AcceptMastersAsync(session, request["masters"] as JsonArray, ct).ConfigureAwait(false);
                 await AcceptServiceBoardsAsync(session, request["serviceBoards"] as JsonArray, ct).ConfigureAwait(false);
+                await AcceptEscSettingsAsync(session, request["escSettings"], ct).ConfigureAwait(false);
                 var mine = await _store.GetPrecheckVectorAsync(ct).ConfigureAwait(false);
                 var (records, more) = await CollectMissingAsync(mine, theirs, ct).ConfigureAwait(false);
                 await line.WriteAsync(new JsonObject
@@ -753,6 +793,7 @@ public sealed class StationSyncService : IAsyncDisposable
                     ["more"] = more,
                     ["masters"] = await MastersJsonAsync(ct).ConfigureAwait(false),
                     ["serviceBoards"] = await ServiceBoardsJsonAsync(ct).ConfigureAwait(false),
+                    ["escSettings"] = await EscSettingsJsonAsync(ct).ConfigureAwait(false),
                 }, ct).ConfigureAwait(false);
 
                 var incoming = await line.ReadAsync(ct).ConfigureAwait(false);

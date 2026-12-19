@@ -88,6 +88,7 @@ public sealed class MastersStoreTests : IAsyncLifetime
                 DROP TABLE ServiceBoard;
                 DROP TABLE Master;
                 ALTER TABLE Run DROP COLUMN BoardUid;
+                DROP TABLE EscSettings;
                 PRAGMA user_version = 8;
                 """;
             await command.ExecuteNonQueryAsync();

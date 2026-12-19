@@ -19,8 +19,21 @@ enum class PrecheckPhase : uint8_t {
     ERROR,          // Проверка не выполнена (нет UID, связь, недочитанные параметры)
     SERVICE,        // Сервисный борт: ждём данные GPS и компаса (параметры не читаются)
     SERVICE_PASS,   // Сервис: GPS и компас подключены и шлют данные
-    SERVICE_FAIL    // Сервис: нет данных GPS или компаса
+    SERVICE_FAIL,   // Сервис: нет данных GPS или компаса
+    // Режим ESC (EscCheck): регулятор AM32 через полётник или прямой провод.
+    ESC_CONNECT,    // Канал до регулятора: вход в passthrough / линия
+    ESC_WAIT,       // Все слоты пусты: ждём регулятор (с питанием)
+    ESC_CHECK,      // Какой-то слот проверяется: чтение, сверка, запись, перечитывание
+    ESC_PASS,       // Все проверенные слоты годны (в том числе после исправления)
+    ESC_FAIL,       // Среди проверенных слотов есть не годный
+    ESC_ERROR       // Проверка не выполнена (канал, нет набора настроек AM32)
 };
+
+inline bool isEscPhase(PrecheckPhase phase) {
+    return phase >= PrecheckPhase::ESC_CONNECT && phase <= PrecheckPhase::ESC_ERROR;
+}
+
+class EscCheck;
 
 struct PrecheckView {
     PrecheckPhase phase = PrecheckPhase::IDLE;
@@ -31,6 +44,13 @@ struct PrecheckView {
     int8_t gps = -1;         // Итог сервисной проверки: 1 — есть, 0 — нет, -1 — не проверялся
     int8_t compass = -1;
     char message[40] = "";
+    char mode[4] = "fc";     // Режим тестера, заданный сейчас (OtkStore::mode) — для OLED
+    char esc_via[8] = "";    // Режим ESC: канал "fc" / "direct"
+    char esc_fw[8] = "";     // Режим ESC: версия AM32 последнего регулятора
+    char esc_slots[9] = "";  // Режим ESC: знак на слот (SlotTracker::glyph), пусто — канала нет
+    uint16_t esc_ok = 0;     // Режим ESC: отметок «годен» с входа в режим
+    uint16_t esc_failed = 0; // Режим ESC: отметок «не годен» с входа в режим
+    uint16_t rev = 0;        // Режим ESC: растёт при каждой смене состояния — OLED перерисовывается
 };
 
 // Сигнал индикатора. Одна причина — один сигнал, и наоборот: оператор у стенда
@@ -50,9 +70,14 @@ LedSignal ledSignal(const FcCheckResult &res, const PrecheckView &pre);
 // (docs/esp32-tester-protocol.md, раздел «Сверка на тестере»).
 class Precheck {
 public:
-    void begin(OtkStore &store, ArduPilotChecker &checker, UsbCdcHost &usb);
+    void begin(OtkStore &store, ArduPilotChecker &checker, UsbCdcHost &usb, EscCheck &esc);
     void update();
     const PrecheckView &view() const { return view_; }
+
+    /// Идёт режим ESC: проверка полётника стоит, MAVLink не разбирается и не
+    /// шлётся, задача полётника отдаёт USB регулятору (EscCheck::step).
+    bool escActive() const { return modeIs("esc"); }
+    EscCheck *esc() const { return esc_; }
 
     /// Состояние полётника и итог сверки для станции — то же, что значат
     /// светодиод и OLED: станция показывает причину красного индикатора.
@@ -86,7 +111,15 @@ private:
     void evaluate();
     bool isControlled(const char *name) const;
 
-    // Сервисная проверка (борт из списка сервисных, OtkStore::isServiceUid).
+    // Режим, в котором идёт проверка подключённого устройства. Берётся из
+    // OtkStore::mode между проверками: смена режима во время проверки
+    // действует со следующего подключения.
+    void latchMode(bool force);
+    bool modeIs(const char *mode) const { return active_mode_ == mode; }
+    // Борт проверяется сервисно: режим GPS — любой, режим FC — из списка сервисных.
+    bool wantsService(const FcCheckResult &res) const;
+
+    // Сервисная проверка (режим GPS или борт из списка сервисных, OtkStore::isServiceUid).
     void startService(uint32_t now);
     void updateService(uint32_t now);
     void onServiceMessage(const mavlink_message_t &msg);
@@ -98,8 +131,10 @@ private:
     OtkStore *store_ = nullptr;
     ArduPilotChecker *checker_ = nullptr;
     UsbCdcHost *usb_ = nullptr;
+    EscCheck *esc_ = nullptr;
 
     PrecheckView view_{};
+    String active_mode_ = "fc";
     uint32_t session_ = 0;
     uint32_t phase_started_ms_ = 0;
     uint32_t last_rx_ms_ = 0;
