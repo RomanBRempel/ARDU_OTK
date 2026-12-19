@@ -19,22 +19,16 @@ void putFlag(JsonObject r, const char *name, int8_t value) {
         r[name] = value > 0;
     }
 }
-} // namespace
 
-namespace otk {
-
-bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out, String &error) {
-    if (!store.hasKey()) {
-        error = "ключ сети не задан: отметку нечем подписать";
-        return false;
-    }
-
-    // Время проверки: записанное, вычисленное по этой загрузке или неизвестное.
-    uint64_t checked_ms = rec.unixMs;
+// Время проверки: записанное, вычисленное по этой загрузке или неизвестное —
+// тогда время выдачи и пометка @time в detail. Одно правило для станции и ERP:
+// одна и та же отметка приходит в ERP обоими путями с тем же временем.
+bool resolveChecked(OtkStore &store, const QueuedRecord &rec, uint64_t &checked_ms, String &detail, String &error) {
+    checked_ms = rec.unixMs;
     if (checked_ms == 0 && rec.bootId == store.bootId()) {
         store.unixAtUptime(rec.uptimeMs, checked_ms);
     }
-    String detail = rec.detail;
+    detail = rec.detail;
     if (checked_ms == 0) {
         if (!store.nowUnixMs(checked_ms)) {
             error = "время не задано: пришлите unixMs";
@@ -49,6 +43,23 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
         note["actual"] = "время проверки неизвестно";
         detail = String();
         serializeJson(items, detail);
+    }
+    return true;
+}
+} // namespace
+
+namespace otk {
+
+bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out, String &error) {
+    if (!store.hasKey()) {
+        error = "ключ сети не задан: отметку нечем подписать";
+        return false;
+    }
+
+    uint64_t checked_ms = 0;
+    String detail;
+    if (!resolveChecked(store, rec, checked_ms, detail, error)) {
+        return false;
     }
 
     const String checked = otk::formatUtc(checked_ms);
@@ -112,6 +123,45 @@ bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out,
         r["mode"] = rec.mode;
         putFlag(r, "gps", rec.gps);
         putFlag(r, "compass", rec.compass);
+    }
+    return true;
+}
+
+bool buildErpPrecheck(OtkStore &store, const QueuedRecord &rec, JsonObject out, String &error) {
+    uint64_t checked_ms = 0;
+    String detail;
+    if (!resolveChecked(store, rec, checked_ms, detail, error)) {
+        return false;
+    }
+
+    // Поля — как ErpPrecheck станции (ARDU_OTK.Shared/Erp/ErpContracts.cs).
+    JsonObject r = out;
+    r["id"] = rec.id;
+    r["board_uid"] = rec.boardUid;
+    r["source"] = "esp32";
+    r["device_id"] = otk::deviceMac();
+    r["verdict"] = rec.verdict;
+    r["checked_at"] = otk::formatUtc(checked_ms);
+    auto optional = [&r](const char *name, const String &value) {
+        if (value.length() > 0) {
+            r[name] = value;
+        } else {
+            r[name] = nullptr;
+        }
+    };
+    optional("reference_id", rec.referenceId);
+    optional("reference_hash", rec.referenceHash);
+    optional("firmware", rec.firmware);
+    optional("board_type", rec.boardType);
+    optional("detail", detail);
+    optional("master_id", rec.masterId);
+    optional("master_name", rec.masterName);
+    r["mode"] = rec.mode;
+    if (rec.gps >= 0) {
+        r["gps"] = rec.gps > 0;
+    }
+    if (rec.compass >= 0) {
+        r["compass"] = rec.compass > 0;
     }
     return true;
 }

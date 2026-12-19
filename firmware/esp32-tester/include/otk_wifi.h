@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 
+#include "otk_erp.h"
 #include "otk_store.h"
 #include "precheck.h"
 
@@ -29,6 +30,9 @@ public:
     /// Подключён к сети: можно принимать команды станции.
     bool connected() const;
 
+    /// Отправка в ERP напрямую, когда станций нет (otk_erp.h).
+    OtkErp &erp() { return erp_; }
+
 private:
     void stop();
     void enter(State next);
@@ -52,6 +56,7 @@ private:
     String tag_;
     IPAddress station_;
     uint16_t station_port_ = 0;
+    OtkErp erp_;
     WiFiUDP udp_;
     bool udp_open_ = false;
 };

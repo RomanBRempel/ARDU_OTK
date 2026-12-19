@@ -83,6 +83,13 @@ public sealed class ErpClient
     public Task<ErpCallResult<IReadOnlyList<ErpFitter>>> GetFittersAsync(CancellationToken ct) =>
         GetListAsync<ErpFitter>(ErpProtocol.FittersPath, ct);
 
+    /// <summary>
+    /// Новый токен тестера для отправки отметок напрямую. Прежний токен этого
+    /// тестера перестаёт действовать. Тестер, отключённый в ERP, токена не получает.
+    /// </summary>
+    public Task<ErpCallResult<ErpTesterToken>> IssueTesterTokenAsync(string deviceId, string? name, CancellationToken ct) =>
+        PostAsync<ErpTesterToken>(ErpProtocol.TesterTokenPath, new { device_id = deviceId, name }, ct);
+
     /// <summary>Режимы тестеров, выбранные слесарями в боте. Слесаря без выбора в списке нет.</summary>
     public Task<ErpCallResult<IReadOnlyList<ErpTesterMode>>> GetTesterModesAsync(CancellationToken ct) =>
         GetListAsync<ErpTesterMode>(ErpProtocol.TesterModesPath, ct);

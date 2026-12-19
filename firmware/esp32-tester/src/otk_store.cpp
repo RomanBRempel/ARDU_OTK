@@ -69,6 +69,10 @@ bool OtkStore::begin() {
     }
     mode_set_at_ = prefs.getULong64("tmodeat", 0);
     wifi_password_ = prefs.getString("wpass", "");
+    erp_url_ = prefs.getString("erpurl", "");
+    erp_token_ = prefs.getString("erptok", "");
+    erp_seq_ = prefs.getUInt("erpseq", 0);
+    station_ms_ = millis();
     trial_ = prefs.isKey("ssid_old");
     prefs.end();
 
@@ -798,6 +802,75 @@ bool OtkStore::oldest(QueuedRecord &rec) {
         Serial.printf("[STORE] unreadable queue file %s %s\n", name.c_str(), moved ? "moved to /bad" : "NOT removed");
     }
     return found;
+}
+
+bool OtkStore::oldestAfter(uint32_t after, QueuedRecord &rec) {
+    File dir = LittleFS.open(kQueueDir);
+    if (!dir) {
+        return false;
+    }
+    bool found = false;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        QueuedRecord candidate;
+        if (!readRecord(f, candidate) || candidate.seq <= after) {
+            continue;   // нечитаемые убирает oldest()
+        }
+        if (!found || candidate.seq < rec.seq) {
+            rec = candidate;
+            found = true;
+        }
+    }
+    dir.close();
+    return found;
+}
+
+size_t OtkStore::countAfter(uint32_t after) {
+    File dir = LittleFS.open(kQueueDir);
+    if (!dir) {
+        return 0;
+    }
+    size_t count = 0;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        QueuedRecord candidate;
+        if (readRecord(f, candidate) && candidate.seq > after) {
+            ++count;
+        }
+    }
+    dir.close();
+    return count;
+}
+
+bool OtkStore::setErp(const char *url, const char *token) {
+    if (url == nullptr) {
+        url = "";
+    }
+    if (token == nullptr || url[0] == '\0') {
+        token = "";
+    }
+    const size_t url_len = strlen(url);
+    if (url_len > 120 || strlen(token) > 128 || (url_len > 0 && strncmp(url, "https://", 8) != 0) ||
+        (url_len > 0 && token[0] == '\0')) {
+        return false;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    prefs.putString("erpurl", url);
+    prefs.putString("erptok", token);
+    prefs.end();
+    erp_url_ = url;
+    erp_token_ = token;
+    return true;
+}
+
+void OtkStore::setErpSeq(uint32_t seq) {
+    if (seq == erp_seq_) {
+        return;
+    }
+    Preferences prefs;
+    prefs.begin(kNvs, false);
+    prefs.putUInt("erpseq", seq);
+    prefs.end();
+    erp_seq_ = seq;
 }
 
 bool OtkStore::remove(const String &id) {

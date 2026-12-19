@@ -615,6 +615,11 @@ public sealed partial class TesterPage : Page
                 {
                     modeNote += "; " + escWarning;
                 }
+
+                if (TesterService.ErpNote(info) is { } erpNote)
+                {
+                    modeNote += "; " + erpNote;
+                }
                 return changes.Transport?.Mode == "wifi" && row.Target!.IsNetwork
                     ? "применено; тестер переподключается к сети «" + changes.Transport.Ssid + "»" + modeNote
                     : changes == new TesterChanges()

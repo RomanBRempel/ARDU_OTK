@@ -291,6 +291,68 @@ public sealed class EscSettingsTests : IAsyncLifetime
         Assert.Null(TesterService.EscWarning(record, fresh));
     }
 
+    /// <summary>Тестер с прямой отправкой в ERP: hello.erp и команда erp.</summary>
+    private sealed class ErpTester : ITesterChannel
+    {
+        public List<JsonObject> Requests { get; } = [];
+
+        public event EventHandler<string>? LogLine { add { } remove { } }
+
+        public string Where => "fake";
+
+        public Task<JsonObject> RequestAsync(JsonObject request, TimeSpan? timeout = null, int attempts = 3, CancellationToken ct = default)
+        {
+            Requests.Add(request);
+            var response = new JsonObject { ["ok"] = true };
+            if (request["cmd"]!.GetValue<string>() == "hello")
+            {
+                response["proto"] = TesterClient.ProtocolVersion;
+                response["mac"] = "AA:BB:CC:DD:EE:FF";
+                response["features"] = new JsonArray("escset", "erp");
+                response["erp"] = new JsonObject
+                {
+                    ["url"] = "https://os.strigon.tech",
+                    ["tokenSet"] = true,
+                    ["active"] = true,
+                    ["pending"] = 3,
+                    ["sentAt"] = 1766200000000L,
+                    ["error"] = "",
+                };
+            }
+
+            return Task.FromResult(response);
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Hello_reports_direct_erp_and_erp_command_carries_url_and_token()
+    {
+        var tester = new ErpTester();
+        var client = new TesterClient(tester);
+
+        var info = await client.HelloAsync();
+        Assert.True(info.SupportsErp);
+        Assert.Equal(new TesterErpInfo("https://os.strigon.tech", true, true, 3, 1766200000000L, string.Empty), info.Erp);
+        Assert.Contains("не отправлено 3", TesterService.ErpNote(info));
+
+        await client.SetErpAsync("https://os.strigon.tech", "t-1");
+        var erp = tester.Requests[^1];
+        Assert.Equal("erp", Cmd(erp));
+        Assert.Equal("https://os.strigon.tech", erp["url"]!.GetValue<string>());
+        Assert.Equal("t-1", erp["token"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(true, "https://os.strigon.tech/", "tok", "https://os.strigon.tech")]
+    [InlineData(true, " https://erp.example/base ", "tok", "https://erp.example/base")]
+    [InlineData(true, "http://localhost:8000", "tok", null)]
+    [InlineData(false, "https://os.strigon.tech", "tok", null)]
+    [InlineData(true, "https://os.strigon.tech", "", null)]
+    public void Erp_url_for_tester_is_https_without_trailing_slash(bool enabled, string url, string token, string? expected) =>
+        Assert.Equal(expected, TesterService.ErpUrlForTester(new ErpSettings(enabled, url, token)));
+
     [Theory]
     [InlineData("""{"mode":"esc","phase":"esc_wait","led":"blue_slow"}""", false)]
     [InlineData("""{"mode":"esc","phase":"esc_check","via":"fc","escFw":"2.18","led":"blue_fast"}""", false)]

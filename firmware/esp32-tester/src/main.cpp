@@ -140,6 +140,7 @@ void setup() {
     g_precheck.begin(g_store, g_checker, g_usb_host, g_esc);
     g_protocol.begin(g_store, g_precheck);
     g_wifi.begin(g_store, g_precheck);
+    g_protocol.attachErp(g_wifi.erp());
     g_remote.begin(g_store, g_protocol);
 
     // Полётник и станция — на ядре 1, Wi‑Fi со своим стеком — на ядре 0.

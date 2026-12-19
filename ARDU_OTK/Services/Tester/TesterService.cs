@@ -10,7 +10,9 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using ARDU_OTK.Services.Erp;
 using ARDU_OTK.Services.Store;
+using ARDU_OTK.Shared.Erp;
 using ARDU_OTK.Shared.Esc;
 using ARDU_OTK.Shared.Precheck;
 
@@ -103,15 +105,18 @@ public sealed class TesterService
 
     private readonly SqliteCalibrationStore _store;
     private readonly string? _dataRoot;
+    private readonly HttpClient _erpHttp;
 
     /// <param name="dataRoot">
     /// Каталог данных станции: туда скачиваются выпуски прошивки тестера.
     /// <c>null</c> — прошивки у станции нет.
     /// </param>
-    public TesterService(SqliteCalibrationStore store, string? dataRoot = null)
+    /// <param name="erpHttp">HTTP для запроса токена тестера у ERP; <c>null</c> — общий клиент выгрузки.</param>
+    public TesterService(SqliteCalibrationStore store, string? dataRoot = null, HttpClient? erpHttp = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _dataRoot = dataRoot;
+        _erpHttp = erpHttp ?? ErpExportService.Http;
     }
 
     /// <summary>Прошивка, которую станция ставит тестерам: новейшая из скачанных и проверенных.</summary>
@@ -220,6 +225,7 @@ public sealed class TesterService
 
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
                 await EnsureEscSettingsAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureErpAsync(client, info, target, progress, c).ConfigureAwait(false);
 
                 // Смена мастера обнуляет время режима в тестере: режим берётся по новому мастеру.
                 if (changes.Master is not null)
@@ -251,8 +257,9 @@ public sealed class TesterService
                 EnsureProtocol(info);
                 var list = await EnsureServiceListAsync(client, info, null, c).ConfigureAwait(false);
                 var esc = await EnsureEscSettingsAsync(client, info, null, c).ConfigureAwait(false);
+                var erp = await EnsureErpAsync(client, info, target, null, c).ConfigureAwait(false);
                 var mode = await EnsureModeAsync(client, info, null, c).ConfigureAwait(false);
-                return list || esc || mode;
+                return list || esc || erp || mode;
             },
             ct);
 
@@ -336,6 +343,80 @@ public sealed class TesterService
 
         progress?.Report("настройки регуляторов AM32");
         await client.LoadEscSettingsAsync(record, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Коротко об отправке в ERP напрямую для итога настройки; <c>null</c> — сказать нечего
+    /// (прошивка этого не умеет или ERP тестеру не задан).
+    /// </summary>
+    public static string? ErpNote(TesterInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        if (info.Erp is not { TokenSet: true } erp)
+        {
+            return null;
+        }
+
+        if (erp.Error.Length > 0)
+        {
+            return "ERP напрямую: " + erp.Error;
+        }
+
+        return erp.Active
+            ? string.Create(CultureInfo.CurrentCulture, $"станций не слышно, шлёт в ERP сам (не отправлено {erp.Pending})")
+            : "токен ERP есть";
+    }
+
+    /// <summary>Адрес ERP в том виде, в каком его хранит тестер; <c>null</c> — ERP не настроен или не https.</summary>
+    public static string? ErpUrlForTester(ErpSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (!settings.IsConfigured || ErpClient.NormalizeBaseUrl(settings.Url) is not { } uri || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null;
+        }
+
+        return uri.AbsoluteUri.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// Тестер, подключённый по кабелю, получает адрес ERP и свой токен (блок
+    /// «Тестеры ОТК» в ERP): без станций в сети он шлёт отметки в ERP сам. Токен
+    /// станция просит у ERP, только когда у тестера его нет или адрес ERP другой:
+    /// каждый запрос выдаёт новый токен и отменяет прежний.
+    /// </summary>
+    /// <remarks>
+    /// По сети токен не передаётся — ушёл бы открытым текстом, как ключ сети.
+    /// Отказ ERP настройку тестера не срывает: отметки по-прежнему идут через станции.
+    /// ERP у станции не настроен — тестер не трогается (токен могла дать другая станция).
+    /// </remarks>
+    private async Task<bool> EnsureErpAsync(
+        TesterClient client, TesterInfo info, TesterTarget target, IProgress<string>? progress, CancellationToken ct)
+    {
+        if (target.IsNetwork || !info.SupportsErp || info.Erp is null)
+        {
+            return false;
+        }
+
+        var settings = await _store.GetErpSettingsAsync(ct).ConfigureAwait(false);
+        if (ErpUrlForTester(settings) is not { } url || (info.Erp.TokenSet && info.Erp.Url == url))
+        {
+            return false;
+        }
+
+        progress?.Report("токен ERP");
+        var issued = await new ErpClient(_erpHttp, settings.Url, settings.Token)
+            .IssueTesterTokenAsync(info.Mac, info.Name.Length > 0 ? info.Name : null, ct).ConfigureAwait(false);
+        if (!issued.Ok || string.IsNullOrWhiteSpace(issued.Value?.Token))
+        {
+            var warning = "тестер не получил токен ERP: " + (issued.Error ?? "ERP не выдал токен");
+            LogLine?.Invoke(this, "[ARDU_OTK] " + info.DisplayName + ": " + warning);
+            progress?.Report(warning);
+            return false;
+        }
+
+        await client.SetErpAsync(url, issued.Value!.Token.Trim(), ct).ConfigureAwait(false);
         return true;
     }
 
@@ -439,6 +520,7 @@ public sealed class TesterService
                 EnsureProtocol(info);
                 await EnsureServiceListAsync(client, info, progress, c).ConfigureAwait(false);
                 await EnsureEscSettingsAsync(client, info, progress, c).ConfigureAwait(false);
+                await EnsureErpAsync(client, info, target, progress, c).ConfigureAwait(false);
                 await EnsureModeAsync(client, info, progress, c).ConfigureAwait(false);
 
                 int accepted = 0, duplicates = 0, rejected = 0;

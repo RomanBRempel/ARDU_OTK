@@ -136,6 +136,23 @@ public:
     bool setMode(const char *mode, uint64_t set_at);
     const String &wifiPassword() const { return wifi_password_; }
 
+    // --- Отправка в ERP напрямую ---
+    // Адрес ERP (https://…) и токен тестера, выданный ERP (блок «Тестеры ОТК»).
+    // Задаются только по кабелю: токен в сеть открытым текстом не уходит.
+    const String &erpUrl() const { return erp_url_; }
+    bool hasErpToken() const { return erp_token_.length() > 0; }
+    const String &erpToken() const { return erp_token_; }
+    /// Пустой url — отправка в ERP выключена (токен стирается).
+    bool setErp(const char *url, const char *token);
+    /// Номер (seq) последней отметки, принятой ERP напрямую: отметки с seq
+    /// больше — ещё не отправлены. Отметки остаются в очереди до станции.
+    uint32_t erpSeq() const { return erp_seq_; }
+    void setErpSeq(uint32_t seq);
+    /// Станция сети дала о себе знать (маяк, команда по кабелю или по сети).
+    void noteStation() { station_ms_ = millis(); }
+    /// Сколько мс станций не слышно (с загрузки — с момента загрузки).
+    uint32_t sinceStation() const { return millis() - station_ms_; }
+
     // --- Время ---
     uint32_t bootId() const { return boot_id_; }
     void syncTime(uint64_t unix_ms);
@@ -149,6 +166,10 @@ public:
     bool enqueue(QueuedRecord &rec);
     size_t queueSize();
     bool oldest(QueuedRecord &rec);
+    /// Самая старая отметка с seq больше after; false — таких нет.
+    bool oldestAfter(uint32_t after, QueuedRecord &rec);
+    /// Сколько отметок с seq больше after.
+    size_t countAfter(uint32_t after);
     bool remove(const String &id);
 
 private:
@@ -191,6 +212,10 @@ private:
     String name_;
     String master_id_;
     String master_name_;
+    String erp_url_;
+    String erp_token_;
+    uint32_t erp_seq_ = 0;
+    uint32_t station_ms_ = 0;
     String mode_ = "fc";
     uint64_t mode_set_at_ = 0;
     String wifi_password_;

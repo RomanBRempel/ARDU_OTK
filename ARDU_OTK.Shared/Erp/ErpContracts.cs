@@ -34,7 +34,23 @@ public static class ErpProtocol
 
     /// <summary>Доклад станции: что стоит на тестерах, которые она слышала.</summary>
     public const string TestersPath = "api/otk/ingest/testers";
+
+    /// <summary>
+    /// Токен тестера для отправки отметок в ERP напрямую (блок «Тестеры ОТК» в ERP):
+    /// станция просит его по токену станции и кладёт в тестер по кабелю.
+    /// Каждый запрос выдаёт новый токен, прежний перестаёт действовать.
+    /// </summary>
+    public const string TesterTokenPath = "api/otk/sync/tester-token";
+
+    /// <summary>Приём отметок от тестера напрямую — по токену тестера, не станции.</summary>
+    public const string TesterPrechecksPath = "api/otk/ingest/tester-prechecks";
 }
+
+/// <summary>Токен тестера, выданный ERP.</summary>
+/// <param name="DeviceId">MAC тестера, как <c>device_id</c> в отметках.</param>
+public sealed record ErpTesterToken(
+    [property: JsonPropertyName("device_id")] string DeviceId,
+    [property: JsonPropertyName("token")] string Token);
 
 /// <summary>Не прошедшая проверка прогона.</summary>
 public sealed record ErpFailedCheck(

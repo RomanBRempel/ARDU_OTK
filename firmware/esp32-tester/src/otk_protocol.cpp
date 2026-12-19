@@ -123,6 +123,9 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
     const String cmd = req["cmd"] | "";
     String error;
     resp["ok"] = true;
+    // По протоколу говорит только станция: тестер на связи со станцией, в ERP
+    // напрямую не шлёт (otk_erp.h).
+    store_->noteStation();
 
     if (cmd == "hello") {
         cmdHello(resp);
@@ -257,6 +260,17 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
             return;
         }
         resp["mode"] = store_->mode();
+    } else if (cmd == "erp" && remote) {
+        // Токен по сети ушёл бы открытым текстом (как ключ сети).
+        fail(resp, "ERP задаётся только по USB");
+    } else if (cmd == "erp") {
+        // Адрес ERP и токен тестера (блок «Тестеры ОТК» в ERP); пустой url — выключить.
+        if (!store_->setErp(req["url"] | "", req["token"] | "")) {
+            fail(resp, "ERP — адрес https:// до 120 знаков и токен до 128");
+            return;
+        }
+        resp["url"] = store_->erpUrl();
+        resp["tokenSet"] = store_->hasErpToken();
     } else if (cmd == "key" && remote) {
         fail(resp, "ключ сети меняется только по USB");
     } else if (cmd == "key") {
@@ -342,6 +356,8 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     // "esc" (0.24–0.25, раздел в эталоне) больше не объявляется.
     JsonArray features = resp["features"].to<JsonArray>();
     features.add("escset");
+    // "erp" — отметки в ERP напрямую, когда станций нет (команда erp, поле erp ниже).
+    features.add("erp");
     resp["fw"] = TESTER_FW_VERSION;
     resp["keySet"] = store_->hasKey();
     resp["transport"] = store_->transport();
@@ -353,6 +369,10 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     JsonObject service = resp["service"].to<JsonObject>();
     service["hash"] = store_->serviceHash();
     service["count"] = static_cast<uint32_t>(store_->serviceCount());
+
+    if (erp_ != nullptr) {
+        erp_->describe(resp["erp"].to<JsonObject>());
+    }
 
     // Набор настроек регуляторов AM32: станция сверяет id и hash.
     JsonObject esc = resp["esc"].to<JsonObject>();

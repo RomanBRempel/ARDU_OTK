@@ -20,6 +20,18 @@ public sealed record TesterReferenceInfo(string Id, string Hash, string Name, st
 /// </summary>
 public sealed record TesterEscSettings(string Id, string Hash, int Count, string Firmware);
 
+/// <summary>
+/// Отправка отметок в ERP напрямую (<c>hello.erp</c>): тестер, не слыша станций,
+/// сам шлёт отметки в ERP по своему токену.
+/// </summary>
+/// <param name="Url">Адрес ERP на тестере; пусто — отправка выключена.</param>
+/// <param name="TokenSet">Токен тестера от ERP есть.</param>
+/// <param name="Active">Станций не слышно — тестер шлёт в ERP сам.</param>
+/// <param name="Pending">Отметок, ещё не отправленных напрямую.</param>
+/// <param name="SentAtUnixMs">Когда ERP принял последнюю пачку; 0 — в этой загрузке не было.</param>
+/// <param name="Error">Последняя ошибка отправки; пусто — нет.</param>
+public sealed record TesterErpInfo(string Url, bool TokenSet, bool Active, int Pending, long SentAtUnixMs, string Error);
+
 /// <summary>Блок настроек регулятора, прочитанный тестером по <c>esc_read</c>.</summary>
 /// <param name="DevInfo">Опознание регулятора загрузчиком, 8 hex.</param>
 /// <param name="Firmware">Версия AM32 <c>"2.18"</c>, как её назвал тестер.</param>
@@ -45,8 +57,10 @@ public sealed record TesterInfo(
     string? Mode = null,
     long ModeSetAtUnixMs = 0,
     IReadOnlyList<string>? Features = null,
-    TesterEscSettings? EscSettings = null)
+    TesterEscSettings? EscSettings = null,
+    TesterErpInfo? Erp = null)
 {
+    // Erp: отправка в ERP напрямую; null — прошивка этого не умеет.
     // Features: возможности прошивки из hello; null — прошивка о них не сообщает.
     // EscSettings: набор AM32 на тестере; null — прошивка набора не знает.
 
@@ -56,6 +70,9 @@ public sealed record TesterInfo(
     /// они не примут — их надо обновить.
     /// </summary>
     public bool SupportsEsc => Features?.Contains(TesterFeatures.EscSettings, StringComparer.Ordinal) == true;
+
+    /// <summary>Прошивка шлёт отметки в ERP сама, когда станций нет (команда <c>erp</c>).</summary>
+    public bool SupportsErp => Features?.Contains(TesterFeatures.Erp, StringComparer.Ordinal) == true;
 
     // Mode: режим тестера (TesterModes); null — прошивка без режимов, её станция не переключает.
     // ModeSetAtUnixMs: когда режим выбран; 0 — не выбирался или у тестера сменился мастер.
@@ -92,6 +109,12 @@ public static class TesterFeatures
     /// <c>esc_read</c>, поле <c>hello.esc</c>.
     /// </summary>
     public const string EscSettings = "escset";
+
+    /// <summary>
+    /// Отметки в ERP напрямую, когда станций не слышно: команда <c>erp</c> (только по
+    /// кабелю), поле <c>hello.erp</c>.
+    /// </summary>
+    public const string Erp = "erp";
 }
 
 /// <summary>Команды протокола тестера поверх кабеля или сети.</summary>
@@ -149,7 +172,28 @@ public sealed class TesterClient
                 : null,
             r["esc"] is JsonObject e
                 ? new TesterEscSettings(Str(e, "id"), Str(e, "hash"), Int(e, "count"), Str(e, "fw"))
+                : null,
+            r["erp"] is JsonObject erp
+                ? new TesterErpInfo(
+                    Str(erp, "url"),
+                    erp["tokenSet"] is JsonValue ts && ts.TryGetValue<bool>(out var tokenSet) && tokenSet,
+                    erp["active"] is JsonValue ac && ac.TryGetValue<bool>(out var active) && active,
+                    Int(erp, "pending"),
+                    erp["sentAt"] is JsonValue sa && sa.TryGetValue<long>(out var sentAt) ? sentAt : 0,
+                    Str(erp, "error"))
                 : null);
+    }
+
+    /// <summary>
+    /// Адрес ERP и токен тестера для отправки отметок напрямую. Только по кабелю:
+    /// по сети тестер команду отклоняет (токен ушёл бы открытым текстом).
+    /// Пустой <paramref name="url"/> — отправка выключена.
+    /// </summary>
+    public Task SetErpAsync(string url, string token, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentNullException.ThrowIfNull(token);
+        return _link.RequestAsync(new JsonObject { ["cmd"] = "erp", ["url"] = url, ["token"] = token }, ct: ct);
     }
 
     /// <summary>

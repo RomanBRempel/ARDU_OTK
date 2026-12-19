@@ -137,3 +137,12 @@
 
 // Сколько тестер ждёт регулятор по команде esc_read (у станции срок 20 с).
 #define ESC_READ_TIMEOUT_MS 18000
+
+// Отметки прямо в ERP (otk_erp.cpp, docs/esp32-tester-protocol.md, «Отправка в ERP
+// напрямую»): ни одна станция сети не отвечала ERP_FALLBACK_MS — тестер с
+// токеном ERP шлёт неотправленные отметки сам, пачками до ERP_BATCH, не чаще раза
+// в ERP_RETRY_MS после неудачи. Отметки остаются в очереди до станции.
+#define ERP_FALLBACK_MS (10UL * 60UL * 1000UL)
+#define ERP_RETRY_MS (5UL * 60UL * 1000UL)
+#define ERP_BATCH 20
+#define ERP_HTTP_TIMEOUT_MS 20000
