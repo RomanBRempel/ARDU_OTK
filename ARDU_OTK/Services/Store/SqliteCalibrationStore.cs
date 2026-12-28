@@ -83,6 +83,12 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
     private const string SetSchemaVersionSql = "PRAGMA user_version = 14;";
 
     /// <summary>
+    /// Настройки печати этикеток через сторонний портал (выпуск 0.29.0): адрес, токен и
+    /// принтер. Станция к порталу больше не обращается — его токену незачем лежать на диске.
+    /// </summary>
+    private const string DropRetiredSettingsSql = "DELETE FROM Setting WHERE Name LIKE 'label.%';";
+
+    /// <summary>
     /// Эталоны изделий и настройки рабочего места — текущая, третья версия.
     /// </summary>
     /// <remarks>
@@ -433,6 +439,10 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
                         await ApplyMigrationAsync(connection, from, ct).ConfigureAwait(false);
                     }
                 }
+
+                // Без смены версии схемы: таблицы те же, а откат на прежний выпуск
+                // не должен упираться в «база новее приложения».
+                await ExecuteAsync(connection, null, DropRetiredSettingsSql, ct).ConfigureAwait(false);
 
                 // Целостность проверяется на старте, а не когда-нибудь потом:
                 // нарушенные внешние ключи означают, что базу правили снаружи.

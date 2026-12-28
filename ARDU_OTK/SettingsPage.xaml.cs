@@ -40,7 +40,6 @@ public sealed partial class SettingsPage : Page
     {
         _ = LoadSyncAsync();
         _ = LoadErpAsync();
-        _ = LoadLabelsAsync();
 
         VersionText.Text = _updates.CurrentVersion is { } version
             ? $"Версия {version}"
