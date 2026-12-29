@@ -683,6 +683,7 @@ public sealed partial class MainPage : Page
     {
         // Ввод номера при подключённой плате и есть подтверждение: номер — её.
         _unitIdBoardUid = UnitIdBox.Text.Trim().Length == 0 ? null : CurrentBoardUid();
+        ForgetLabelRunIfUnitChanged();
         RenderAll();
     }
 
@@ -1880,6 +1881,8 @@ public sealed partial class MainPage : Page
 
         _runChecks.Clear();
         _runStartedUtc = DateTimeOffset.UtcNow;
+        _runUnitId = UnitIdBox.Text.Trim();
+        ForgetLabelRun();
 
         var request = new CalibrationRequest(
             PortName: _services.ConnectedPort ?? string.Empty,
@@ -1976,6 +1979,7 @@ public sealed partial class MainPage : Page
         {
             await _services.Store.CompleteRunAsync(runId, result).ConfigureAwait(true);
             _services.Erp.Nudge();
+            RememberLabelRun(runId, passed);
             AppendLog(passed ? MavSeverity.Info : MavSeverity.Warning,
                 $"Прогон {runId} закрыт в реестре: {(passed ? "ГОДЕН" : "не пройден")}. {reason}");
         }

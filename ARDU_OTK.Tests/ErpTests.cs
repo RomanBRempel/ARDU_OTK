@@ -60,6 +60,37 @@ public sealed class ErpTests
         Assert.Contains("отключён", issued.Error);
     }
 
+    [Fact]
+    public async Task Label_is_asked_by_station_run_with_station_token()
+    {
+        var handler = new FakeHandler((_, _) => Json(HttpStatusCode.OK,
+            """{"job_id":15,"serial_number":"UAV-7","printer_online":false}"""));
+        var client = new ErpClient(new HttpClient(handler), "https://os.strigon.tech", "station-token");
+
+        var asked = await client.RequestLabelAsync(42, CancellationToken.None);
+
+        Assert.True(asked.Ok);
+        Assert.Equal(new ErpLabelRequest(15, "UAV-7", false), asked.Value);
+        Assert.Equal("https://os.strigon.tech/api/otk/labels/station", handler.Last!.RequestUri!.ToString());
+        Assert.Equal("station-token", handler.Last.Headers.Authorization!.Parameter);
+        using var body = JsonDocument.Parse(handler.LastBody!);
+        Assert.Equal(42, body.RootElement.GetProperty("station_run_id").GetInt64());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task Label_refusal_carries_http_status(HttpStatusCode code)
+    {
+        var client = new ErpClient(new HttpClient(new FakeHandler((_, _) => Json(code, """{"detail":"нет"}"""))), "https://e.x", "t");
+
+        var asked = await client.RequestLabelAsync(42, CancellationToken.None);
+
+        Assert.False(asked.Ok);
+        Assert.Equal(code, asked.Status);
+    }
+
     [Theory]
     [InlineData("https://os.strigon.tech", "https://os.strigon.tech/")]
     [InlineData(" https://erp.example/base ", "https://erp.example/base/")]

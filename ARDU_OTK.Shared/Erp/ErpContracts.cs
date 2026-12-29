@@ -44,7 +44,17 @@ public static class ErpProtocol
 
     /// <summary>Приём отметок от тестера напрямую — по токену тестера, не станции.</summary>
     public const string TesterPrechecksPath = "api/otk/ingest/tester-prechecks";
+
+    /// <summary>Кнопка «Печать этикетки»: этикетка борта прогона станции на принтере ОТК.</summary>
+    public const string LabelPath = "api/otk/labels/station";
 }
+
+/// <summary>Этикетка поставлена в очередь принтера ОТК.</summary>
+/// <param name="PrinterOnline"><c>false</c> — напечатается, когда принтер выйдет на связь.</param>
+public sealed record ErpLabelRequest(
+    [property: JsonPropertyName("job_id")] long JobId,
+    [property: JsonPropertyName("serial_number")] string SerialNumber,
+    [property: JsonPropertyName("printer_online")] bool PrinterOnline);
 
 /// <summary>Токен тестера, выданный ERP.</summary>
 /// <param name="DeviceId">MAC тестера, как <c>device_id</c> в отметках.</param>

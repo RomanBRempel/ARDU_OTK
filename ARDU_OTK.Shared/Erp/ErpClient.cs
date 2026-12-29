@@ -11,13 +11,14 @@ using System.Threading.Tasks;
 namespace ARDU_OTK.Shared.Erp;
 
 /// <summary>Исход обращения к ERP. Отказ — данные, а не исключение: станция не должна падать из‑за ERP.</summary>
-public sealed record ErpCallResult<T>(T? Value, string? Error, bool Unauthorized = false)
+public sealed record ErpCallResult<T>(T? Value, string? Error, bool Unauthorized = false, HttpStatusCode? Status = null)
 {
     public bool Ok => Error is null;
 
     public static ErpCallResult<T> Success(T value) => new(value, null);
 
-    public static ErpCallResult<T> Fail(string error, bool unauthorized = false) => new(default, error, unauthorized);
+    public static ErpCallResult<T> Fail(string error, bool unauthorized = false, HttpStatusCode? status = null) =>
+        new(default, error, unauthorized, status);
 }
 
 /// <summary>
@@ -90,6 +91,12 @@ public sealed class ErpClient
     public Task<ErpCallResult<ErpTesterToken>> IssueTesterTokenAsync(string deviceId, string? name, CancellationToken ct) =>
         PostAsync<ErpTesterToken>(ErpProtocol.TesterTokenPath, new { device_id = deviceId, name }, ct);
 
+    /// <summary>
+    /// Ещё одна этикетка борта этого прогона на принтере ОТК. 409 — прогон ещё не дошёл до ERP.
+    /// </summary>
+    public Task<ErpCallResult<ErpLabelRequest>> RequestLabelAsync(long stationRunId, CancellationToken ct) =>
+        PostAsync<ErpLabelRequest>(ErpProtocol.LabelPath, new { station_run_id = stationRunId }, ct);
+
     /// <summary>Режимы тестеров, выбранные слесарями в боте. Слесаря без выбора в списке нет.</summary>
     public Task<ErpCallResult<IReadOnlyList<ErpTesterMode>>> GetTesterModesAsync(CancellationToken ct) =>
         GetListAsync<ErpTesterMode>(ErpProtocol.TesterModesPath, ct);
@@ -120,13 +127,13 @@ public sealed class ErpClient
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
-                return ErpCallResult<T>.Fail("ERP не принял токен станции (неверный или отключён).", unauthorized: true);
+                return ErpCallResult<T>.Fail("ERP не принял токен станции (неверный или отключён).", unauthorized: true, response.StatusCode);
             }
 
             if (!response.IsSuccessStatusCode)
             {
                 var detail = await ReadDetailAsync(response, ct).ConfigureAwait(false);
-                return ErpCallResult<T>.Fail($"ERP ответил {(int)response.StatusCode}{(detail is null ? string.Empty : ": " + detail)}");
+                return ErpCallResult<T>.Fail($"ERP ответил {(int)response.StatusCode}{(detail is null ? string.Empty : ": " + detail)}", status: response.StatusCode);
             }
 
             var value = await response.Content.ReadFromJsonAsync<T>(Json, ct).ConfigureAwait(false);

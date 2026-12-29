@@ -63,6 +63,8 @@ public sealed class AppServices
         Erp = new ErpExportService(Store, TesterSightings, ObserveNetworkTesters);
         Erp.TesterModesChanged += (_, _) => TesterModesChanged?.Invoke(this, EventArgs.Empty);
 
+        Labels = new ErpLabelService(Store, Erp);
+
         // Своя новая отметка — повод сразу разослать маяк, а не ждать такта.
         PrecheckChanged += (_, _) => Sync.Nudge();
         PrecheckChanged += (_, _) => Erp.Nudge();
@@ -101,6 +103,9 @@ public sealed class AppServices
 
     /// <summary>Выгрузка в Strigon ERP (журнал ОТК). Без настройки ничего не делает.</summary>
     public ErpExportService Erp { get; }
+
+    /// <summary>Печать этикетки борта: задание Strigon ERP для принтера ОТК.</summary>
+    public ErpLabelService Labels { get; }
 
     /// <summary>
     /// Идёт процедура либо открыт прогон: стенд нельзя ни обновлять, ни

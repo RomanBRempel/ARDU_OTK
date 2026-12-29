@@ -84,7 +84,7 @@ public sealed partial class SqliteCalibrationStore : ICalibrationStore, IDisposa
 
     /// <summary>
     /// Настройки печати этикеток через сторонний портал (выпуск 0.29.0): адрес, токен и
-    /// принтер. Станция к порталу больше не обращается — его токену незачем лежать на диске.
+    /// принтер. Этикетки печатает Strigon ERP, к порталу станция не обращается — его токену незачем лежать на диске.
     /// </summary>
     private const string DropRetiredSettingsSql = "DELETE FROM Setting WHERE Name LIKE 'label.%';";
 
