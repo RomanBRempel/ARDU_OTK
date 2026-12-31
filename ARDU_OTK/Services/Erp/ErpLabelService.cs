@@ -57,7 +57,7 @@ public sealed class ErpLabelService
                 {
                     return new LabelOutcome(true, asked.Value!.PrinterOnline
                         ? $"Этикетка борта {run.UnitId} отправлена на принтер ОТК."
-                        : $"Этикетка борта {run.UnitId} в очереди, но принтер ОТК не на связи: напечатается, когда он включится.");
+                        : $"Этикетка борта {run.UnitId} в очереди, но принтер ОТК не на связи: напечатается, если он включится в ближайшие 12 часов.");
                 }
 
                 if (asked.Status == HttpStatusCode.Conflict && attempt < Attempts)
