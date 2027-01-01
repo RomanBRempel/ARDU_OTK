@@ -220,7 +220,8 @@ public sealed class PrecheckTests : IDisposable
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE Precheck; DROP TABLE ServiceBoard; ALTER TABLE Run DROP COLUMN BoardUid; PRAGMA user_version = 7;";
+            command.CommandText = "DROP TABLE Precheck; DROP TABLE ServiceBoard; ALTER TABLE Run DROP COLUMN BoardUid; "
+                + "DROP TABLE EscSettings; PRAGMA user_version = 7;";
             await command.ExecuteNonQueryAsync();
         }
 

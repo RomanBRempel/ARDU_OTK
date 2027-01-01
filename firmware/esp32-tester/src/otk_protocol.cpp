@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "esc_check.h"
 #include "otk_lock.h"
 #include "otk_records.h"
 #include "otk_util.h"
@@ -122,6 +123,9 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
     const String cmd = req["cmd"] | "";
     String error;
     resp["ok"] = true;
+    // По протоколу говорит только станция: тестер на связи со станцией, в ERP
+    // напрямую не шлёт (otk_erp.h).
+    store_->noteStation();
 
     if (cmd == "hello") {
         cmdHello(resp);
@@ -157,6 +161,41 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
             received++;
         }
         resp["received"] = received;
+    } else if (cmd == "esc_begin") {
+        // Набор настроек регуляторов AM32 сети — отдельно от эталона; действует
+        // только целиком (esc_end). Пустой id и count 0 — набор очищен.
+        if (!store_->beginEscSettings(req["id"] | "", req["hash"] | "", req["fw"] | "", req["count"] | 0u, error)) {
+            fail(resp, error);
+        }
+    } else if (cmd == "esc_items") {
+        // Поля набора: [[offset, value], …], до 32 за кадр. received — сколько
+        // принято всего с esc_begin (повтор кадра не удваивает счёт).
+        JsonArray items = req["items"].as<JsonArray>();
+        if (items.size() > 32) {
+            fail(resp, "полей регулятора — не больше 32 за кадр");
+            return;
+        }
+        uint32_t received = store_->escUploaded();
+        for (JsonArray item : items) {
+            if (!item[0].is<int32_t>() || !item[1].is<int32_t>()) {
+                fail(resp, "поле регулятора — [смещение, значение]");
+                return;
+            }
+            if (!store_->appendEscField(item[0].as<int32_t>(), item[1].as<int32_t>(), received, error)) {
+                fail(resp, error);
+                return;
+            }
+        }
+        resp["received"] = received;
+    } else if (cmd == "esc_end") {
+        if (!store_->commitEscSettings(error)) {
+            fail(resp, error);
+            return;
+        }
+        resp["id"] = store_->escId();
+        resp["count"] = static_cast<uint32_t>(store_->escFields().size());
+    } else if (cmd == "esc_read") {
+        cmdEscRead(resp);
     } else if (cmd == "ref_end") {
         if (!store_->commitReference(error)) {
             fail(resp, error);
@@ -206,6 +245,32 @@ void OtkProtocol::dispatch(JsonDocument &req, JsonDocument &resp, bool remote) {
         if (!store_->setMaster(id.c_str(), name.c_str())) {
             fail(resp, "мастер не сохранён");
         }
+    } else if (cmd == "mode") {
+        // Режим тестера (FC / ESC / GPS) — выбор слесаря, доставленный станцией.
+        // setAt — время выбора: по нему станции решают, чей выбор новее.
+        // Идущая проверка дорабатывает в прежнем режиме (Precheck::update).
+        const String mode = req["mode"] | "";
+        if (!OtkStore::isKnownMode(mode.c_str())) {
+            fail(resp, "режим — fc, esc или gps");
+            return;
+        }
+        const uint64_t set_at = req["setAt"] | static_cast<uint64_t>(0);
+        if (!store_->setMode(mode.c_str(), set_at)) {
+            fail(resp, "режим не сохранён");
+            return;
+        }
+        resp["mode"] = store_->mode();
+    } else if (cmd == "erp" && remote) {
+        // Токен по сети ушёл бы открытым текстом (как ключ сети).
+        fail(resp, "ERP задаётся только по USB");
+    } else if (cmd == "erp") {
+        // Адрес ERP и токен тестера (блок «Тестеры ОТК» в ERP); пустой url — выключить.
+        if (!store_->setErp(req["url"] | "", req["token"] | "")) {
+            fail(resp, "ERP — адрес https:// до 120 знаков и токен до 128");
+            return;
+        }
+        resp["url"] = store_->erpUrl();
+        resp["tokenSet"] = store_->hasErpToken();
     } else if (cmd == "key" && remote) {
         fail(resp, "ключ сети меняется только по USB");
     } else if (cmd == "key") {
@@ -283,6 +348,16 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
         master["id"] = store_->masterId();
         master["name"] = store_->masterName();
     }
+    // Есть поле — прошивка понимает команду mode.
+    resp["mode"] = store_->mode();
+    resp["modeSetAt"] = store_->modeSetAt();
+    // Функции сверх протокола: "escset" — тестер программирует регуляторы AM32
+    // по набору сети (esc_begin/esc_items/esc_end, esc_read, поле esc ниже).
+    // "esc" (0.24–0.25, раздел в эталоне) больше не объявляется.
+    JsonArray features = resp["features"].to<JsonArray>();
+    features.add("escset");
+    // "erp" — отметки в ERP напрямую, когда станций нет (команда erp, поле erp ниже).
+    features.add("erp");
     resp["fw"] = TESTER_FW_VERSION;
     resp["keySet"] = store_->hasKey();
     resp["transport"] = store_->transport();
@@ -295,6 +370,17 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     service["hash"] = store_->serviceHash();
     service["count"] = static_cast<uint32_t>(store_->serviceCount());
 
+    if (erp_ != nullptr) {
+        erp_->describe(resp["erp"].to<JsonObject>());
+    }
+
+    // Набор настроек регуляторов AM32: станция сверяет id и hash.
+    JsonObject esc = resp["esc"].to<JsonObject>();
+    esc["id"] = store_->escId();
+    esc["hash"] = store_->escHash();
+    esc["count"] = static_cast<uint32_t>(store_->escFields().size());
+    esc["fw"] = store_->escFirmware();
+
     if (store_->hasReference()) {
         JsonObject ref = resp["reference"].to<JsonObject>();
         ref["id"] = store_->refId();
@@ -306,6 +392,46 @@ void OtkProtocol::cmdHello(JsonDocument &resp) {
     } else {
         resp["reference"] = nullptr;
     }
+}
+
+// Снять EEPROM регулятора для эталона. Обмен идёт в задаче полётника
+// (EscCheck::step), команда ждёт его итога, отпустив блокировку: под ней задача
+// полётника стояла бы. Отметки не создаёт и в регулятор не пишет.
+bool OtkProtocol::cmdEscRead(JsonDocument &resp) {
+    EscCheck *esc = precheck_->esc();
+    // Режим ESC выбран, но задача полётника ещё не перешла в него (команда mode
+    // только что): подождать перехода, а не отказать.
+    for (int i = 0; i < 40 && store_->mode() == "esc" && !precheck_->escActive(); ++i) {
+        otk::Unguard unguard;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (esc == nullptr || !precheck_->escActive()) {
+        return fail(resp, "тестер не в режиме ESC");
+    }
+    const uint32_t ticket = esc->requestRead();
+    const uint32_t started = millis();
+    for (;;) {
+        {
+            otk::Unguard unguard;
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        if (esc->readFinished(ticket)) {
+            break;
+        }
+        if (!precheck_->escActive()) {
+            return fail(resp, "режим ESC выключен во время чтения");
+        }
+        // Запас на случай, если задача полётника не идёт (обновление прошивки):
+        // свой срок у EscCheck короче (ESC_READ_TIMEOUT_MS).
+        if (otk::since(millis(), started) >= ESC_READ_TIMEOUT_MS + 1500) {
+            return fail(resp, "регулятор не прочитан: задача обмена не отвечает");
+        }
+    }
+    String error;
+    if (!esc->readResult(resp, error)) {
+        return fail(resp, error);
+    }
+    return true;
 }
 
 bool OtkProtocol::cmdNext(JsonDocument &req, JsonDocument &resp) {

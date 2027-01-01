@@ -37,6 +37,8 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
         "yellow_fast" => new(4, 4, 0, LedBlink.Fast),
         "green_slow" => new(0, 4, 0, LedBlink.Slow),
         "magenta_slow" => new(4, 0, 4, LedBlink.Slow),
+        "blue_slow" => new(0, 0, 4, LedBlink.Slow),
+        "blue_fast" => new(0, 0, 4, LedBlink.Fast),
         _ => null,
     };
 
@@ -62,7 +64,36 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
             _ => string.Empty,
         };
 
-        if (fc == "ARDUPILOT_OK")
+        // Режим ESC: полётник тестер не проверяет, его состояние не причина сигнала.
+        if (Str(check, "phase") == "esc_na")
+        {
+            bad = true;
+            text = "режим ESC: в прошивке тестера нет функции регуляторов — обновите прошивку";
+        }
+        else if (Str(check, "mode") == "esc")
+        {
+            // Режим ESC: поля "fc" нет, полётник (если он есть) — только канал к регулятору.
+            var phase = Str(check, "phase");
+            var message = Str(check, "message");
+            var via = Str(check, "via") switch { "fc" => " через полётник", "direct" => " напрямую", _ => string.Empty };
+            var escFw = Str(check, "escFw") is { Length: > 0 } fw ? " AM32 " + fw : string.Empty;
+            bad = phase is "esc_fail" or "esc_error";
+            // Фаза — сводка по слотам стенда (до 8 регуляторов на сервисном полётнике):
+            // pass — все проверенные годны, fail — среди них есть не годный.
+            text = phase switch
+            {
+                "esc_connect" => "регулятор: подключаемся" + (message.Length > 0 ? ": " + message : string.Empty),
+                "esc_wait" when message == "power?" => "регулятор: ни один слот не отвечает — подано ли питание регуляторов?",
+                "esc_wait" => "регулятор: ждём — подключите регулятор и питание",
+                "esc_check" => "регулятор" + escFw + via + ": идёт сверка",
+                "esc_pass" => "регулятор" + escFw + via + ": проверенные годны",
+                "esc_fail" => string.Create(CultureInfo.CurrentCulture, $"регулятор{escFw}{via}: есть не годный, расхождений в последнем {Int(check, "mismatches")}"),
+                "esc_error" => "регулятор: проверка не выполнена" + (message.Length > 0 ? ": " + message : string.Empty),
+                _ => "режим ESC",
+            };
+            text += EscSlots(check);
+        }
+        else if (fc == "ARDUPILOT_OK")
         {
             var message = Str(check, "message");
             var phase = Str(check, "phase");
@@ -119,6 +150,7 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
     /// </summary>
     public static string LedName(string code) => code switch
     {
+        "blue_fast" => "синий, мигает часто",
         "red_slow" => "красный, мигает медленно",
         "red" => "красный",
         "red_fast" => "красный, мигает часто",
@@ -134,6 +166,7 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
         "yellow_fast" => "жёлтый, мигает часто",
         "green_slow" => "зелёный, мигает",
         "magenta_slow" => "пурпурный, мигает",
+        "blue_slow" => "синий, мигает",
         _ => string.Empty,
     };
 
@@ -149,6 +182,48 @@ public sealed record TesterCheck(string Text, bool Bad, string Led = "", string 
         if (check["compass"] is JsonValue c && c.TryGetValue<bool>(out var compass))
         {
             text += " · компас " + (compass ? "✓" : "✗");
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// Слоты стенда регуляторов: «· слоты 1✓ 2✗ 4… · годен 5, не годен 1». Знаки
+    /// прошивки — <c>esc::SlotTracker::glyph</c> (esc_slots.cpp); пустые слоты не
+    /// называются. Старая прошивка поля <c>slots</c> не шлёт — пусто.
+    /// </summary>
+    private static string EscSlots(JsonObject check)
+    {
+        var slots = Str(check, "slots");
+        if (slots.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var mark = slots[i] switch
+            {
+                '+' => "✓",
+                'F' => "✗",
+                '~' => "…",
+                '.' => " ждёт",
+                'S' => " образец",
+                _ => null,
+            };
+            if (mark is not null)
+            {
+                parts.Add(string.Create(CultureInfo.CurrentCulture, $"{i + 1}{mark}"));
+            }
+        }
+
+        var text = parts.Count > 0 ? " · слоты " + string.Join(" ", parts) : string.Empty;
+        var ok = Int(check, "ok");
+        var failed = Int(check, "failed");
+        if (ok + failed > 0)
+        {
+            text += string.Create(CultureInfo.CurrentCulture, $" · годен {ok}, не годен {failed}");
         }
 
         return text;

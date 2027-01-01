@@ -72,6 +72,18 @@ public static class PrecheckSync
         IEnumerable<ServiceBoardRecord> serviceBoards) =>
         Digest(vector, masters) + ServiceBoardRecord.Fingerprint(serviceBoards);
 
+    /// <summary>
+    /// Отпечаток станции в маяке вместе с действующими настройками регуляторов
+    /// AM32. Набора нет — отпечаток тот же, что без него: сеть без настроек
+    /// регуляторов совместима со станциями прежних выпусков.
+    /// </summary>
+    public static string Digest(
+        IReadOnlyDictionary<string, long> vector,
+        IEnumerable<MasterRecord> masters,
+        IEnumerable<ServiceBoardRecord> serviceBoards,
+        ARDU_OTK.Shared.Esc.EscSettingsRecord? escSettings) =>
+        Digest(vector, masters, serviceBoards) + ARDU_OTK.Shared.Esc.EscSettingsRecord.Fingerprint(escSettings);
+
     /// <summary>Отпечаток версионного вектора: совпал — обмениваться нечем.</summary>
     public static string Digest(IReadOnlyDictionary<string, long> vector)
     {
@@ -248,8 +260,8 @@ public static class PrecheckSync
     }
 
     /// <summary>
-    /// Вид проверки и итоги датчиков согласованы: у сверки параметров итогов
-    /// нет, у сервисной есть оба. ERP отклоняет пачку с сервисной отметкой без
+    /// Вид проверки и итоги датчиков согласованы: у сверки параметров и у
+    /// регуляторов итогов датчиков нет, у сервисной есть оба. ERP отклоняет пачку с сервисной отметкой без
     /// итога, поэтому такая не принимается уже здесь.
     /// </summary>
     public static bool IsModeConsistent(PrecheckRecord record)
@@ -259,6 +271,7 @@ public static class PrecheckSync
         {
             PrecheckModes.Params => record.Gps is null && record.Compass is null,
             PrecheckModes.Service => record.Gps is not null && record.Compass is not null,
+            PrecheckModes.Esc => record.Gps is null && record.Compass is null,
             _ => false,
         };
     }

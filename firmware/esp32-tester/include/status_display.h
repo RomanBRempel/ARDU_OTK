@@ -33,6 +33,8 @@ private:
     uint32_t last_drawn_hb_ = 0;
     PrecheckPhase last_drawn_pre_ = PrecheckPhase::IDLE;
     uint16_t last_drawn_received_ = 0;
+    char last_drawn_mode_[4] = "";
+    uint16_t last_drawn_rev_ = 0;
 
 #if ENABLE_OLED
     Adafruit_SSD1306 oled_{OLED_WIDTH, OLED_HEIGHT, &Wire, -1};

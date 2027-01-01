@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="ARDU_OTK.EscSettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:ARDU_OTK"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Page.Resources>
+        <!--  Поле регулятора AM32: контролировать, имя, offset и значение байта.  -->
+        <DataTemplate x:Key="EscFieldTemplate" x:DataType="local:EscFieldRow">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="64" />
+                    <ColumnDefinition Width="64" />
+                </Grid.ColumnDefinitions>
+
+                <CheckBox
+                    MinWidth="0"
+                    VerticalAlignment="Center"
+                    IsChecked="{x:Bind IsControlled, Mode=TwoWay}"
+                    IsEnabled="{x:Bind CanEdit}"
+                    ToolTipService.ToolTip="Контролировать: тестер сверяет байт и исправляет расхождение" />
+                <TextBlock
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    FontFamily="Consolas"
+                    IsTextSelectionEnabled="True"
+                    Text="{x:Bind Name}" />
+                <TextBlock
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource AppCaptionTextStyle}"
+                    Text="{x:Bind OffsetText}" />
+                <TextBlock
+                    Grid.Column="3"
+                    VerticalAlignment="Center"
+                    FontFamily="Consolas"
+                    Text="{x:Bind ValueText}" />
+            </Grid>
+        </DataTemplate>
+    </Page.Resources>
+
+    <ScrollViewer>
+        <StackPanel
+            MaxWidth="900"
+            Padding="24"
+            HorizontalAlignment="Left"
+            Spacing="14">
+            <TextBlock Style="{StaticResource AppTitleTextStyle}" Text="Регуляторы AM32" />
+            <TextBlock
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Style="{StaticResource AppBodyTextStyle}"
+                Text="Настройки, по которым тестеры ESP32 в режиме ESC проверяют и исправляют регуляторы AM32. Набор один на всю сеть ОТК и не входит в эталоны бортов: сохранённый здесь, он расходится по станциям и доезжает до всех тестеров сам."
+                TextWrapping="Wrap" />
+
+            <InfoBar
+                x:Name="PageBar"
+                IsClosable="True"
+                IsOpen="False"
+                Title="Регуляторы AM32" />
+
+            <!--  Действующий набор сети  -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="6">
+                    <TextBlock Style="{StaticResource AppBodyStrongTextStyle}" Text="Действует в сети" />
+                    <TextBlock
+                        x:Name="CurrentText"
+                        Style="{StaticResource AppBodyTextStyle}"
+                        Text="—"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        x:Name="CurrentDetailText"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text=""
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!--  Правка набора  -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock Style="{StaticResource AppBodyStrongTextStyle}" Text="Новый набор" />
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text="Значения снимаются с образцового регулятора: тестер читает его через сервисный полётник или прямо по сигнальному проводу. На стенде при этом должен стоять только образцовый регулятор — тестер читает первый ответивший. Мелодия, CAN и байты версий не контролируются."
+                        TextWrapping="Wrap" />
+
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox
+                            x:Name="TesterBox"
+                            HorizontalAlignment="Stretch"
+                            DisplayMemberPath="Caption"
+                            DropDownOpened="OnTesterDropDownOpened"
+                            PlaceholderText="Тестер ESP32, к которому подключён регулятор" />
+                        <Button
+                            x:Name="ReadButton"
+                            Grid.Column="1"
+                            Click="OnReadClick"
+                            Content="Снять с регулятора" />
+                    </Grid>
+
+                    <StackPanel
+                        x:Name="ProgressPanel"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        Visibility="Collapsed">
+                        <ProgressRing
+                            x:Name="Ring"
+                            Width="16"
+                            Height="16"
+                            IsActive="False" />
+                        <TextBlock
+                            x:Name="ProgressText"
+                            VerticalAlignment="Center"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Style="{StaticResource AppCaptionTextStyle}"
+                            Text="" />
+                    </StackPanel>
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4">
+                            <TextBlock
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Style="{StaticResource AppCaptionTextStyle}"
+                                Text="Минимальная версия AM32" />
+                            <TextBox
+                                x:Name="FirmwareBox"
+                                Width="160"
+                                PlaceholderText="пусто — не проверять"
+                                TextChanged="OnFormChanged" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <TextBlock
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Style="{StaticResource AppCaptionTextStyle}"
+                                Text="Пометка (модель регулятора, партия)" />
+                            <TextBox
+                                x:Name="NoteBox"
+                                MaxLength="64"
+                                TextChanged="OnFormChanged" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource AppCaptionTextStyle}"
+                        Text="Регулятор с прошивкой ниже — не годен (настройки тестер всё равно исправит); прошивку тестер не меняет. По умолчанию — версия образца."
+                        TextWrapping="Wrap" />
+
+                    <TextBlock
+                        x:Name="SummaryText"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource AppBodyTextStyle}"
+                        Text=""
+                        TextWrapping="Wrap" />
+
+                    <ListView
+                        x:Name="FieldsList"
+                        MaxHeight="480"
+                        IsItemClickEnabled="False"
+                        ItemContainerStyle="{StaticResource RowContainerStyle}"
+                        ItemTemplate="{StaticResource EscFieldTemplate}"
+                        ItemsSource="{x:Bind Fields}"
+                        SelectionMode="None" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="SaveButton"
+                            Click="OnSaveClick"
+                            Content="Сделать действующим в сети"
+                            Style="{StaticResource AccentButtonStyle}" />
+                        <Button
+                            x:Name="ClearButton"
+                            Click="OnClearClick"
+                            Content="Очистить набор сети" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

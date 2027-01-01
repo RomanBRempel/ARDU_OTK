@@ -49,6 +49,15 @@ public sealed class ReferencePackage
     /// </remarks>
     public const int CurrentVersion = 1;
 
+    /// <summary>
+    /// Наибольшая версия, которую сборка читает. Версия 2 — эталон с разделом
+    /// «Регулятор AM32» (выпуски 0.26–0.27). Раздел из эталона убран: настройки
+    /// AM32 — отдельный набор сети (<c>EscSettingsRecord</c>, решение
+    /// 2026-12-18), поэтому <see cref="EscFirmware"/> и <see cref="EscFields"/>
+    /// читаются и пропускаются — остальное содержимое пакета то же, что в версии 1.
+    /// </summary>
+    public const int ReadableVersion = 2;
+
     public int Version { get; set; } = CurrentVersion;
 
     public string Name { get; set; } = string.Empty;
@@ -86,6 +95,14 @@ public sealed class ReferencePackage
     public DateTimeOffset ExportedUtc { get; set; }
 
     public List<ReferencePackageScript> Scripts { get; set; } = new();
+
+    /// <summary>Только у пакетов версии 2; не используется и не выгружается (см. <see cref="ReadableVersion"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EscFirmware { get; set; }
+
+    /// <summary>Только у пакетов версии 2; не используется и не выгружается (см. <see cref="ReadableVersion"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EscFields { get; set; }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -161,10 +178,10 @@ public sealed class ReferencePackage
             throw new InvalidDataException("Файл эталона пуст.");
         }
 
-        if (package.Version > CurrentVersion)
+        if (package.Version > ReadableVersion)
         {
             throw new InvalidDataException(
-                $"Файл эталона версии {package.Version}, эта сборка понимает {CurrentVersion}. "
+                $"Файл эталона версии {package.Version}, эта сборка понимает до {ReadableVersion}. "
               + "Обновите приложение: принять файл частично нельзя — неизвестные поля это, скорее всего, "
               + "новые правила контроля, и эталон без них окажется слабее исходного.");
         }

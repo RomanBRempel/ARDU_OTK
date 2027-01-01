@@ -127,6 +127,7 @@ public sealed partial class MainWindow : Window
             : tag switch
             {
                 "references" => typeof(ReferencesPage),
+                "esc" => typeof(EscSettingsPage),
                 "osd" => typeof(OsdPage),
                 "tester" => typeof(TesterPage),
                 "runs" => typeof(RunsPage),

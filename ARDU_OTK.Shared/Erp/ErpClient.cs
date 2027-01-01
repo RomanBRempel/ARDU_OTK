@@ -11,13 +11,14 @@ using System.Threading.Tasks;
 namespace ARDU_OTK.Shared.Erp;
 
 /// <summary>Исход обращения к ERP. Отказ — данные, а не исключение: станция не должна падать из‑за ERP.</summary>
-public sealed record ErpCallResult<T>(T? Value, string? Error, bool Unauthorized = false)
+public sealed record ErpCallResult<T>(T? Value, string? Error, bool Unauthorized = false, HttpStatusCode? Status = null)
 {
     public bool Ok => Error is null;
 
     public static ErpCallResult<T> Success(T value) => new(value, null);
 
-    public static ErpCallResult<T> Fail(string error, bool unauthorized = false) => new(default, error, unauthorized);
+    public static ErpCallResult<T> Fail(string error, bool unauthorized = false, HttpStatusCode? status = null) =>
+        new(default, error, unauthorized, status);
 }
 
 /// <summary>
@@ -77,13 +78,36 @@ public sealed class ErpClient
     public Task<ErpCallResult<ErpIngestResult>> SendPrechecksAsync(IReadOnlyList<ErpPrecheck> prechecks, CancellationToken ct) =>
         PostAsync<ErpIngestResult>(ErpProtocol.PrechecksPath, new { prechecks }, ct);
 
-    public async Task<ErpCallResult<IReadOnlyList<ErpFitter>>> GetFittersAsync(CancellationToken ct)
+    public Task<ErpCallResult<ErpTestersResult>> SendTestersAsync(IReadOnlyList<ErpTesterReport> testers, CancellationToken ct) =>
+        PostAsync<ErpTestersResult>(ErpProtocol.TestersPath, new { testers }, ct);
+
+    public Task<ErpCallResult<IReadOnlyList<ErpFitter>>> GetFittersAsync(CancellationToken ct) =>
+        GetListAsync<ErpFitter>(ErpProtocol.FittersPath, ct);
+
+    /// <summary>
+    /// Новый токен тестера для отправки отметок напрямую. Прежний токен этого
+    /// тестера перестаёт действовать. Тестер, отключённый в ERP, токена не получает.
+    /// </summary>
+    public Task<ErpCallResult<ErpTesterToken>> IssueTesterTokenAsync(string deviceId, string? name, CancellationToken ct) =>
+        PostAsync<ErpTesterToken>(ErpProtocol.TesterTokenPath, new { device_id = deviceId, name }, ct);
+
+    /// <summary>
+    /// Ещё одна этикетка борта этого прогона на принтере ОТК. 409 — прогон ещё не дошёл до ERP.
+    /// </summary>
+    public Task<ErpCallResult<ErpLabelRequest>> RequestLabelAsync(long stationRunId, CancellationToken ct) =>
+        PostAsync<ErpLabelRequest>(ErpProtocol.LabelPath, new { station_run_id = stationRunId }, ct);
+
+    /// <summary>Режимы тестеров, выбранные слесарями в боте. Слесаря без выбора в списке нет.</summary>
+    public Task<ErpCallResult<IReadOnlyList<ErpTesterMode>>> GetTesterModesAsync(CancellationToken ct) =>
+        GetListAsync<ErpTesterMode>(ErpProtocol.TesterModesPath, ct);
+
+    private async Task<ErpCallResult<IReadOnlyList<T>>> GetListAsync<T>(string path, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUrl, ErpProtocol.FittersPath));
-        var result = await SendAsync<List<ErpFitter>>(request, ct).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUrl, path));
+        var result = await SendAsync<List<T>>(request, ct).ConfigureAwait(false);
         return result.Ok
-            ? ErpCallResult<IReadOnlyList<ErpFitter>>.Success(result.Value ?? [])
-            : ErpCallResult<IReadOnlyList<ErpFitter>>.Fail(result.Error!, result.Unauthorized);
+            ? ErpCallResult<IReadOnlyList<T>>.Success(result.Value ?? [])
+            : ErpCallResult<IReadOnlyList<T>>.Fail(result.Error!, result.Unauthorized);
     }
 
     private async Task<ErpCallResult<T>> PostAsync<T>(string path, object body, CancellationToken ct)
@@ -103,13 +127,13 @@ public sealed class ErpClient
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
-                return ErpCallResult<T>.Fail("ERP не принял токен станции (неверный или отключён).", unauthorized: true);
+                return ErpCallResult<T>.Fail("ERP не принял токен станции (неверный или отключён).", unauthorized: true, response.StatusCode);
             }
 
             if (!response.IsSuccessStatusCode)
             {
                 var detail = await ReadDetailAsync(response, ct).ConfigureAwait(false);
-                return ErpCallResult<T>.Fail($"ERP ответил {(int)response.StatusCode}{(detail is null ? string.Empty : ": " + detail)}");
+                return ErpCallResult<T>.Fail($"ERP ответил {(int)response.StatusCode}{(detail is null ? string.Empty : ": " + detail)}", status: response.StatusCode);
             }
 
             var value = await response.Content.ReadFromJsonAsync<T>(Json, ct).ConfigureAwait(false);

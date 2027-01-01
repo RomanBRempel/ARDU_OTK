@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+#include "otk_erp.h"
 #include "otk_store.h"
 #include "precheck.h"
 
@@ -13,6 +14,8 @@ public:
     static constexpr int kVersion = 2;
 
     void begin(OtkStore &store, Precheck &precheck);
+    /// Состояние отправки в ERP напрямую — для hello.
+    void attachErp(OtkErp &erp) { erp_ = &erp; }
     void update();
 
     /// Выполняет команду. remote — пришла по сети: ключ сети так не меняется,
@@ -33,6 +36,7 @@ private:
 
     void cmdHello(JsonDocument &resp);
     bool cmdNext(JsonDocument &req, JsonDocument &resp);
+    bool cmdEscRead(JsonDocument &resp);
     bool cmdFwBegin(JsonDocument &req, JsonDocument &resp);
     bool cmdFwData(JsonDocument &req, JsonDocument &resp);
     bool cmdFwEnd(JsonDocument &resp);
@@ -41,6 +45,7 @@ private:
 
     OtkStore *store_ = nullptr;
     Precheck *precheck_ = nullptr;
+    OtkErp *erp_ = nullptr;
 
     static constexpr size_t kLineMax = 4096;
     char line_[kLineMax];

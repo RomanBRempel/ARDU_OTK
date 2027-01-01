@@ -123,6 +123,7 @@ public sealed class ServiceBoardsStoreTests : IAsyncLifetime
                 ALTER TABLE Precheck DROP COLUMN Gps;
                 ALTER TABLE Precheck DROP COLUMN Compass;
                 DROP TABLE ServiceBoard;
+                DROP TABLE EscSettings;
                 PRAGMA user_version = 10;
                 """;
             await command.ExecuteNonQueryAsync();

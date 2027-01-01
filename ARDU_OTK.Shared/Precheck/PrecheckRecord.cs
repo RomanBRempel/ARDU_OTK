@@ -32,6 +32,16 @@ public static class PrecheckModes
     /// данные. Параметры не пишутся и не сверяются; эталона у отметки нет.
     /// </summary>
     public const string Service = "service";
+
+    /// <summary>
+    /// Проверка и настройка регуляторов AM32 (режим тестера ESC). UID — не борта,
+    /// а <c>ESC-&lt;UID стенда&gt;</c>: с бортами и прогонами такие отметки не
+    /// связываются. Итог — в вердикте, расхождения — в <see cref="PrecheckRecord.Detail"/>.
+    /// Эталон отметки — не эталон борта, а редакция настроек регуляторов сети
+    /// (<c>EscSettingsRecord</c>): <c>ReferenceId</c> — её ключ, <c>ReferenceHash</c> —
+    /// отпечаток набора.
+    /// </summary>
+    public const string Esc = "esc";
 }
 
 /// <summary>
@@ -108,6 +118,8 @@ public sealed record PrecheckRecord(
     public bool? Compass { get; init; }
 
     public bool IsService => Mode == PrecheckModes.Service;
+
+    public bool IsEsc => Mode == PrecheckModes.Esc;
 
     public bool IsPass => Verdict == PrecheckVerdicts.Pass;
 

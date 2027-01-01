@@ -42,6 +42,7 @@ const char *stateName(OtkWifi::State s) {
 void OtkWifi::begin(OtkStore &store, const Precheck &precheck) {
     store_ = &store;
     precheck_ = &precheck;
+    erp_.begin(store);
 }
 
 void OtkWifi::enter(State next) {
@@ -93,6 +94,9 @@ void OtkWifi::update(bool busy) {
     const bool needed = queue_ > 0 || !store_->timeSynced();
 
     handleTrial(now);
+
+    // Ни одной станции сети не слышно ERP_FALLBACK_MS — отметки в ERP напрямую.
+    erp_.update(connected(), store_->sinceStation() >= ERP_FALLBACK_MS, busy);
 
     if (state_ != State::OFF && state_ != State::CONNECTING && state_ != State::BACKOFF &&
         WiFi.status() != WL_CONNECTED) {
@@ -206,6 +210,9 @@ void OtkWifi::sendProbe() {
         doc["masterId"] = store_->masterId();
         doc["masterName"] = store_->masterName();
     }
+    // Режим и время его выбора: станция досылает режим мастера, если её выбор новее.
+    doc["mode"] = store_->mode();
+    doc["modeAt"] = store_->modeSetAt();
     doc["fw"] = TESTER_FW_VERSION;
     doc["ctl"] = OtkRemote::kPort;
     doc["queue"] = static_cast<uint32_t>(queue_);
@@ -216,6 +223,7 @@ void OtkWifi::sendProbe() {
     // Отпечаток списка сервисных бортов: не совпал со списком сети — станция
     // сама дошлёт новый (AppServices.PushServiceListsAsync).
     doc["svc"] = store_->serviceHash();
+    doc["escId"] = store_->escId();
     doc["svcCount"] = static_cast<uint32_t>(store_->serviceCount());
     precheck_->describe(doc["check"].to<JsonObject>());
     String text;
@@ -271,6 +279,7 @@ void OtkWifi::listenBeacons() {
         station_ = udp_.remoteIP();
         station_port_ = port;
         station_seen_ms_ = millis();
+        store_->noteStation();
 
         const uint64_t unix_ms = doc["unixMs"] | static_cast<uint64_t>(0);
         if (unix_ms != 0 && !store_->timeSynced()) {

@@ -45,3 +45,9 @@ jobs:
       - name: Сборка прошивки
         working-directory: firmware/esp32-tester
         run: pio run -e esp32s3
+
+      - name: Юнит-тесты кадров регулятора (на ПК)
+        # Чистые функции обмена с регулятором AM32 (esc_frames.cpp): CRC, кадры
+        # MSP/4-way/загрузчика, разбор ответа, эхо. Хост-gcc есть на раннере.
+        working-directory: firmware/esp32-tester
+        run: pio test -e native

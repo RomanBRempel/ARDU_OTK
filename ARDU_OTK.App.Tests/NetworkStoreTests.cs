@@ -214,6 +214,7 @@ public sealed class NetworkStoreTests : IDisposable
                 DROP TABLE Master;
                 DROP TABLE ServiceBoard;
                 ALTER TABLE Run DROP COLUMN BoardUid;
+                DROP TABLE EscSettings;
                 PRAGMA user_version = 6;
                 """;
             await command.ExecuteNonQueryAsync();

@@ -11,4 +11,8 @@ namespace otk {
 /// false — подписать нельзя (нет ключа или времени); причина в error.
 bool buildSignedRecord(OtkStore &store, const QueuedRecord &rec, JsonObject out, String &error);
 
+/// Отметка в форме ERP (POST /api/otk/ingest/tester-prechecks, как ErpPrecheck
+/// станции). Время — по тому же правилу, что у buildSignedRecord.
+bool buildErpPrecheck(OtkStore &store, const QueuedRecord &rec, JsonObject out, String &error);
+
 } // namespace otk

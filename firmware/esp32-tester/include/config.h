@@ -90,3 +90,59 @@
 // они не пошли (мс), и с каким интервалом их просить (мкс).
 #define SERVICE_STREAM_REQUEST_MS 2000
 #define SERVICE_STREAM_INTERVAL_US 200000
+
+// --- Регуляторы AM32 (режим ESC) ---
+// Слотов стенда — не больше стольких выходов моторов сервисного полётника.
+// Сколько их на самом деле, тестер берёт из ответа MSP_SET_PASSTHROUGH (число
+// моторов в микшере Betaflight / бит в SERVO_BLH_MASK ArduPilot), не из настройки.
+#define ESC_MAX_SLOTS 8
+
+// Прямое подключение сигнального провода регулятора (без полётника), разъём «ESC».
+// GPIO 7: свободен на ESP32-S3-DevKitC-1 (не strapping, не USB 19/20, не UART0
+// 43/44, не I2C OLED 8/9, не светодиоды 4/5/6/48, не PSRAM 35–37), выведен на
+// разъём J1 рядом с 4/5/6. Схема: GPIO 7 — 1 кОм — сигнал регулятора, подтяжка
+// 10 кОм к 3,3 В на стороне регулятора; земля общая. Один провод на приём и
+// передачу — см. EscLinkDirect (esc_link.cpp).
+#define ESC_DIRECT_PIN 7
+#define ESC_DIRECT_BAUD 19200
+
+// Вход в passthrough: MSP_SET_PASSTHROUGH повторяется раз в ESC_MSP_RETRY_MS,
+// пока не истечёт ESC_MSP_CONNECT_MS. ArduPilot принимает MSP, только если по USB
+// 4 с не было MAVLink от тестера, — в режиме ESC тестер MAVLink не шлёт.
+// Не проверено на стенде.
+#define ESC_MSP_CONNECT_MS 6000
+#define ESC_MSP_RETRY_MS 1000
+// Пауза перед новой попыткой войти в passthrough после неудачи (мс).
+#define ESC_CONNECT_RETRY_MS 3000
+
+// Обход слотов (DeviceInitFlash / BootInit по очереди) начинается не чаще
+// раза в ESC_POLL_MS.
+#define ESC_POLL_MS 1000
+// Повторов команды обмена с регулятором при ошибке связи (CRC, таймаут).
+#define ESC_IO_TRIES 3
+// Все слоты пусты столько мс — подсказка на OLED «power?».
+#define ESC_POWER_HINT_MS 10000
+// Пауза в обмене 4-way, после которой шлётся InterfaceTestAlive: ArduPilot
+// выходит из passthrough без обмена. Не проверено на стенде.
+#define ESC_KEEPALIVE_MS 500
+
+// Проверенный регулятор повторно не проверяется, пока слот не пропустил
+// ESC_GONE_MISSES опросов подряд и с первого пропуска не прошло ESC_GONE_MS.
+// После DeviceReset регулятор перезапускается и сам пропадает на время
+// перезапуска — первые ESC_REBOOT_GRACE_MS отсутствие не считается.
+// Не проверено на стенде.
+#define ESC_GONE_MS 2000
+#define ESC_GONE_MISSES 2
+#define ESC_REBOOT_GRACE_MS 4000
+
+// Сколько тестер ждёт регулятор по команде esc_read (у станции срок 20 с).
+#define ESC_READ_TIMEOUT_MS 18000
+
+// Отметки прямо в ERP (otk_erp.cpp, docs/esp32-tester-protocol.md, «Отправка в ERP
+// напрямую»): ни одна станция сети не отвечала ERP_FALLBACK_MS — тестер с
+// токеном ERP шлёт неотправленные отметки сам, пачками до ERP_BATCH, не чаще раза
+// в ERP_RETRY_MS после неудачи. Отметки остаются в очереди до станции.
+#define ERP_FALLBACK_MS (10UL * 60UL * 1000UL)
+#define ERP_RETRY_MS (5UL * 60UL * 1000UL)
+#define ERP_BATCH 20
+#define ERP_HTTP_TIMEOUT_MS 20000
